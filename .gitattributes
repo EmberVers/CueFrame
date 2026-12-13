@@ -1,0 +1,16 @@
+* text=auto
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+*.exe binary
+*.ico binary
+*.png binary
+*.js text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.json text eol=lf
+*.svg text eol=lf
+plugin/skills/**/SKILL.md text eol=lf
+plugin/assets/icon.svg text eol=lf
+plugin/ui/gate.css text eol=lf
+plugin/ui/gate.js text eol=lf
+src/gate_tokens.h text eol=lf

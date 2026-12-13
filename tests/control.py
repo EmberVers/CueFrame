@@ -1,0 +1,111 @@
+"""Cross-check CLI, MCP and the window against the same isolated test store."""
+import json, subprocess, time, uuid
+from pathlib import Path
+exe = Path(__file__).resolve().parents[1]/"build/Release/CueFrameChecks.exe"
+group = uuid.uuid4().hex
+base = exe.parent/"check/instances"/group
+base.mkdir(parents=True)
+run = [str(exe), "--control", group]
+flags = subprocess.CREATE_NO_WINDOW
+subprocess.run(run+["--seed"], check=True, creationflags=flags)
+desktop = subprocess.Popen([str(exe),"--instance",group,"4","-","0"], creationflags=flags)
+mcp = subprocess.Popen(run+["--mcp"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,creationflags=flags)
+
+def live(key, expected):
+    until = time.monotonic()+3
+    while time.monotonic() < until:
+        try:
+            state = json.loads((base/f"{desktop.pid}.json").read_text())
+            if state.get(key)==expected:
+                return
+        except (FileNotFoundError, PermissionError):
+            pass
+        time.sleep(.02)
+    raise AssertionError(f"desktop never showed {key}={expected}")
+
+def cli(*args, fail=False):
+    p=subprocess.run(run+["--cli",*args],capture_output=True,timeout=5,creationflags=flags)
+    v=json.loads(p.stdout)
+    assert (p.returncode!=0)==fail and v["ok"]!=fail,(args,v)
+    return v
+
+def rpc(name, args=None, fail=False):
+    query={"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":name,"arguments":args or {}}}
+    mcp.stdin.write(json.dumps(query).encode()+b"\n")
+    mcp.stdin.flush()
+    result=json.loads(mcp.stdout.readline())["result"]
+    assert bool(result.get("isError")) == fail,(name,result)
+    if not fail:
+        return result["structuredContent"]
+
+def edit(action, fail=False, **kwargs):
+    return rpc("cueframe_manage_history",dict(action=action,**kwargs),fail)
+
+try:
+    live("state","owner")
+    assert cli("status")["running"]
+    hotkey="Ctrl+Shift+Alt+F19"
+    assert cli("hotkeys","set","screenshot",hotkey)["desktop"]=="updated"
+    live("ownsShot",True)
+    live("shot",hotkey)
+    assert rpc("cueframe_settings")["hotkeys"]["screenshot"]==hotkey
+    rpc("cueframe_set_hotkey",dict(action="record",binding=hotkey),True)
+    for invalid in ["Ctrl+V","F12","Ctrl+Ctrl+N","Ctrl+Alt+", "Alt+F4", "F50", "Z"]:
+        cli("hotkeys","set","record",invalid,fail=True)
+    assert not cli("hotkeys","list")["hotkeys"]["record"]
+    rpc("cueframe_set_hotkey",dict(action="screenshot",binding=""))
+    live("ownsShot",False)
+    assert not cli("hotkeys","list")["hotkeys"]["screenshot"]
+    changed = {"freeze":"Ctrl+Alt+Shift+F20", "pause":"Ctrl+Alt+Shift+F21", "finish":"Ctrl+Alt+Shift+F22"}
+    procs=[subprocess.Popen(run+["--cli","hotkeys","set",k,v],stdout=subprocess.PIPE,creationflags=flags)
+           for k,v in changed.items()]
+    for p in procs:
+        assert json.loads(p.communicate(timeout=5)[0])["ok"] and p.returncode==0
+    current=rpc("cueframe_settings")["hotkeys"]
+    for i,k in enumerate(changed):
+        assert current[k]==f"Ctrl+Shift+Alt+F{20+i}"
+    assert rpc("cueframe_set_preference",dict(key="gain",value=19))["desktop"]=="updated"
+    live("gain",19)
+    cli("settings","set","fps","60")
+    cli("settings","set","fps","61",fail=True)
+    cli("settings","set","system","false")
+    cli("settings","set","device","true",fail=True)
+    cli("settings","set","retentionDays","30")
+    cfg=rpc("cueframe_settings")["settings"]
+    assert cfg["fps"]==60 and cfg["gain"]==19 and cfg["retentionDays"]==30 and "device" not in cfg
+    print("Live desktop, CLI and MCP agree on register, clear, conflicting keys, gain, fps and retention.")
+    listed=rpc("cueframe_history")
+    assert listed["total"]==4 and len(cli("history","list","--limit","2")["items"])==2
+    expired=cli("history","clean","--expired")
+    assert expired["count"]==1 and expired["preview"]
+    assert edit("clean",expiredOnly=True,apply=expired["token"])["deleted"]==1
+    assert cli("history","list")["total"]==3
+    regular=next(i["name"] for i in listed["items"] if not i["pinned"] and i["expires"]>time.time())
+    legacy=next(i["name"] for i in listed["items"] if i["legacy"])
+    preview=edit("clean")
+    assert preview["count"]==1 and preview["protected"]==2
+    assert cli("history","pin",regular)["pinned"]
+    edit("clean",apply=preview["token"],fail=True)
+    assert cli("history","clean")["count"]==0
+    assert not edit("unpin",name=regular)["pinned"]
+    edit("delete",name="../outside.mp4",fail=True)
+    edit("clean",name=regular,fail=True)
+    edit("clean",expiredOnly=True,includePinned=True,fail=True)
+    new=edit("clean")
+    assert cli("history","clean","--apply",new["token"])["deleted"]==1
+    assert edit("delete",name=legacy)["count"]==0
+    delete=cli("history","delete",legacy,"--include-pinned")
+    assert edit("delete",name=legacy,includePinned=True,apply=delete["token"])["deleted"]==1
+    assert rpc("cueframe_history")["total"]==1
+    remaining=cli("history","clean","--include-pinned")
+    assert remaining["count"]==1
+    cli("history","clean","--apply",remaining["token"],fail=True)
+    assert edit("clean",includePinned=True,apply=remaining["token"])["deleted"]==1
+    assert not cli("history","list")["total"]
+    assert [p.read_bytes() for p in (base/"data/Drafts").glob("*")]==[b"private draft"]
+    print("Expired-only, pin/unpin, scope/token checks, explicit single deletion, bulk cleanup and draft protection passed.")
+finally:
+    mcp.stdin.close()
+    mcp.wait(timeout=5)
+    (base/"stop").touch()
+    desktop.wait(timeout=6)

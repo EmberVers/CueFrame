@@ -1,0 +1,46 @@
+#pragma once
+#include "common.h"
+namespace cf {
+// The lock covers discovery through CreateWindow, not the WebView message loop.
+// Subsequent launches can therefore wake the existing UI or request an upgrade.
+class InstanceGate {
+    HANDLE lock = nullptr;
+    bool owner = false;
+
+  public:
+    InstanceGate() = default;
+    InstanceGate(const InstanceGate&) = delete;
+    InstanceGate& operator=(const InstanceGate&) = delete;
+    ~InstanceGate();
+    static const wchar_t* windowClass();
+    static uint64_t version();
+    static constexpr ULONG_PTR activate = 0x43465531; // CFU1
+    static constexpr ULONG_PTR activateBubble = 0x43465532;
+    static constexpr UINT inspect = WM_APP + 35;
+    static constexpr UINT trayId = 101;
+    enum State : LRESULT {
+        unknown,
+        launching,
+        window,
+        bubble,
+        selecting,
+        selectionReady,
+        reviewing,
+        recording,
+        paused,
+        saving,
+        protectedView,
+        tray
+    };
+    static constexpr UINT retire = WM_APP + 33;
+    static constexpr UINT refresh = WM_APP + 34;
+    enum Change { keysChanged = 1, preferencesChanged, historyChanged, checkHistory };
+    static json windowStatus();
+    static bool recoverLegacyTools();
+    static string notify(Change change);
+    static bool dismissLegacy();
+    bool enter(const string& ticket, uint64_t build = version(), bool asBubble = false);
+    void ready(HWND window, uint64_t build = version());
+    void release();
+};
+} // namespace cf

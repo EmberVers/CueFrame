@@ -1,0 +1,1000 @@
+#include "studio.h"
+#include "gate_tokens.h"
+#include "version.h"
+#include "plugin.h"
+#include "instance.h"
+#include <shlwapi.h>
+#include <wtsapi32.h>
+namespace cf {
+using Microsoft::WRL::Callback;
+static constexpr UINT packet = WM_APP + 26, completed = WM_APP + 27, exitNow = WM_APP + 28;
+static constexpr UINT refreshMessage = WM_APP + 29;
+#ifdef CUEFRAME_CHECKS
+static constexpr auto keyMarker = L"CueFrame.Test.Keys.1";
+#else
+static constexpr auto keyMarker = L"CueFrame.Studio.Keys.1";
+#endif
+static constexpr ULONG_PTR localWindow = 1, linkedWindow = 2, suspended = 4, capturing = 8;
+struct KeyPeers {
+    HWND self;
+    vector<HWND> windows;
+    ULONG_PTR flags = 0;
+};
+static KeyPeers keyPeers(HWND self) {
+    KeyPeers out{self, {}};
+    EnumWindows(
+        [](HWND h, LPARAM arg) -> BOOL {
+            auto& peers = *reinterpret_cast<KeyPeers*>(arg);
+            auto flags = reinterpret_cast<ULONG_PTR>(GetPropW(h, keyMarker));
+            if (h != peers.self && flags) {
+                peers.windows.push_back(h);
+                peers.flags |= flags;
+            }
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&out));
+    return out;
+}
+static constexpr wchar_t appUrl[] = L"https://studio.cueframe.invalid/Index.html";
+static constexpr DWORD frameStyle = WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX;
+static void makeDark(HWND h) {
+    BOOL yes = TRUE;
+    if (FAILED(DwmSetWindowAttribute(h, 20, &yes, sizeof(yes))))
+        DwmSetWindowAttribute(h, 19, &yes, sizeof(yes));
+}
+static json clipInfo(const fs::path& p) {
+    auto size = fs::file_size(p);
+    auto life = lookup(p);
+    bool draft = life.life == Life::draft;
+    return {{"name", utf8(p.filename().native())},
+            {"bytes", size},
+            {"video", p.extension() == L".mp4"},
+            {"draft", draft},
+            {"expires", life.expires},
+            {"pinned", !draft && life.life != Life::expiring},
+            {"revision", life.revision},
+            {"url", string(draft ? "https://drafts.cueframe.invalid/" : "https://clips.cueframe.invalid/") +
+                        utf8(p.filename().native())}};
+}
+void Studio::send(const json& j) {
+    if (!web)
+        return;
+    web->PostWebMessageAsJson(wide(j.dump(-1, ' ', false, json::error_handler_t::replace)).c_str());
+}
+void Studio::post(json j) {
+    std::lock_guard guard(inboxLock);
+    inbox.emplace_back(std::move(j));
+    PostMessageW(hwnd, packet, 0, 0);
+}
+void Studio::error(const string& e) {
+    if (web)
+        send({{"event", "error"}, {"error", e}});
+    else
+        MessageBoxW(hwnd, wide(e).c_str(), L"随讲", MB_ICONWARNING);
+}
+void Studio::setupFailure(const string& e) {
+    MessageBoxW(hwnd, wide(e).c_str(), L"随讲 · 需要 Windows 运行组件", MB_ICONERROR);
+    PostMessageW(hwnd, exitNow, 0, 0);
+}
+void Studio::save() {
+    LocalGuard guard(L"Local\\CueFrame.Preferences.1");
+    writeFile(data() / L"settings.json", config.serialize().dump(2));
+}
+void Studio::collapse(bool asBubble) {
+    if (asBubble == compact || fullscreen)
+        return;
+    if (asBubble && (waitingAck || isDraft(current)))
+        return;
+    compact = asBubble;
+    auto dpi = GetDpiForWindow(hwnd);
+    auto u = [&](int v) { return MulDiv(v, dpi, 96); };
+    RECT dest;
+    if (asBubble) {
+        GetWindowRect(hwnd, &expanded);
+        auto wa = workArea(expanded);
+        // G.A.T.E floating toolbar: grip, three fields and one separator.
+        constexpr int w = gate::inset + 3 * gate::field + 8 * gate::space + 3 * gate::lineWidth;
+        constexpr int h = gate::field + 2 * (gate::space + gate::lineWidth);
+        auto outward = [dpi](int value) { return int((value * dpi + 95) / 96); };
+        auto right = wa.right - u(gate::inset);
+        dest = rect(right - outward(w),
+                    clamp<int>(expanded.top + u(80), wa.top, wa.bottom - outward(h) - u(gate::inset)), outward(w),
+                    outward(h));
+        SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+
+    } else {
+        dest = expanded;
+        SetWindowRgn(hwnd, nullptr, FALSE);
+        SetWindowLongPtrW(hwnd, GWL_STYLE, frameStyle | WS_VISIBLE);
+    }
+    SetWindowPos(hwnd, asBubble ? HWND_TOPMOST : HWND_NOTOPMOST, dest.left, dest.top, width(dest), height(dest),
+                 SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    fitFrame();
+    send({{"event", "compact"}, {"value", asBubble}});
+}
+std::unique_ptr<Overlay> Studio::makeOverlay() {
+    // Re-registering the same private font after each picker closed caused
+    // missing/mismatched glyphs on repeated captures. Load once per studio.
+    if (!captureFonts)
+        captureFonts.emplace();
+    return std::make_unique<Overlay>(*captureFonts);
+}
+void Studio::start(bool record) {
+    if (overlay)
+        return;
+    if (waitingAck || isDraft(current))
+        return;
+    if (keyPeers(hwnd).flags & capturing)
+        throw std::runtime_error("请先完成另一窗口中的采集");
+    audition.stop();
+    routeKeys(KeyMode::capturing);
+    ShowWindow(hwnd, SW_HIDE);
+    if (controller)
+        controller->put_IsVisible(FALSE);
+    try {
+        overlay = makeOverlay();
+        overlay->begin(record, config, [this](Result r) {
+            result = std::move(r);
+            PostMessageW(hwnd, completed, 0, 0);
+        });
+    } catch (const std::exception& e) {
+        result = Result{{}, e.what()};
+        PostMessageW(hwnd, completed, 0, 0);
+    }
+}
+void Studio::display(const fs::path& p, json info) {
+    if (!isClip(p) && !isDraft(p))
+        throw std::runtime_error("素材不可用，可能已被移动");
+    current = p;
+    json j = clipInfo(p);
+    j["event"] = "preview";
+    info.erase("file");
+    j["details"] = std::move(info);
+    send(j);
+}
+void Studio::history(const string& changed) {
+    if (isDraft(current))
+        return;
+    if (changed.empty())
+        cleanExpired();
+    vector<fs::path> records;
+    for (auto& entry : fs::directory_iterator(clips()))
+        if (isClip(entry.path()))
+            records.push_back(entry.path());
+    std::sort(records.rbegin(), records.rend());
+    json list = json::array();
+    for (auto& file : records) {
+        if (list.size() >= 30)
+            break;
+        list.push_back(clipInfo(file));
+    }
+    send({{"event", "history"}, {"items", list}, {"changed", changed}, {"days", retentionDays()}});
+}
+void Studio::endCapture() {
+    overlay.reset();
+    bool recorded = result && !result->path.empty();
+    if (tucked && !recorded && !reopening && (!result || result->error.empty())) {
+        // Esc after a global shortcut should return to the notification area.
+        routeKeys(KeyMode::normal);
+        result.reset();
+        return;
+    }
+    tucked = false;
+    if (recorded || (result && !result->error.empty()))
+        collapse(false);
+    routeKeys(KeyMode::normal);
+    if (controller)
+        controller->put_IsVisible(TRUE);
+    ShowWindow(hwnd, SW_SHOW);
+    SetForegroundWindow(hwnd);
+    if (recorded)
+        display(result->path, result->detail);
+    if (result && !result->error.empty())
+        error(result->error);
+    result.reset();
+    if (std::exchange(reopening, false)) {
+        const bool asBubble = std::exchange(requestBubble, false);
+        if (!recorded && !isDraft(current))
+            revealLauncher(asBubble);
+    }
+}
+void Studio::receive(const json& j) {
+    string action = j.value("action", "");
+    if (!closing && overlay && overlay->parked() && action == "selectionChoice") {
+        if (j.value("discard", false))
+            overlay->requestClose();
+        else {
+            try {
+                overlay->resume();
+                reopening = false;
+                requestBubble = false;
+                ShowWindow(hwnd, SW_HIDE);
+                if (controller)
+                    controller->put_IsVisible(FALSE);
+            } catch (const std::exception& e) {
+                overlay->park();
+                error(e.what());
+                send({{"event", "selectionPending"}});
+            }
+        }
+        return;
+    }
+    if (overlay || closing)
+        return;
+    if (action == "fullscreen") {
+        const bool value = j.value("value", false);
+        if (!value || (current.extension() == L".mp4" && !testing && !confirming))
+            fitVideo(value);
+        return;
+    }
+    if (waitingAck && action != "copy" && action != "pasteImage" && action != "minimize" && action != "drag" &&
+        action != "close" && action != "reveal")
+        return;
+    if (action == "ready") {
+        webReady = true;
+        json list = json::array();
+        try {
+            list = devices();
+        } catch (...) {
+        }
+        send({{"event", "init"},
+              {"settings", config.serialize()},
+              {"version", CUEFRAME_VERSION},
+              {"localFonts", fs::is_regular_file(root() / L"ui/fonts/index.css")},
+              {"devices", list},
+              {"link", ticket},
+              {"mode", initial ? mode : "home"},
+              {"keys", shortcuts(bindings)},
+              {"days", retentionDays()}});
+        routeKeys(KeyMode::normal);
+        initial = false;
+        if (std::exchange(requestBubble, false))
+            revealLauncher(true);
+    } else if (action == "close") {
+        checkClose();
+    } else if (action == "confirming") {
+        confirming = j.value("value", false);
+    } else if (action == "minimize") {
+        hideToTray();
+    } else if (action == "listenKeys") {
+        routeKeys(j.value("value", false) ? KeyMode::editing : KeyMode::normal);
+    } else if (action == "updateKey") {
+        routeKeys(KeyMode::editing);
+        try {
+            updateBinding(hwnd, bindings, j.at("slot").get<int>(),
+                          {j.at("mods").get<UINT>(), j.at("vk").get<UINT>()});
+        } catch (...) {
+            routeKeys(KeyMode::normal);
+            throw;
+        }
+        routeKeys(KeyMode::normal);
+    } else if (action == "days") {
+        retentionDays(j.at("days").get<int>());
+        send({{"event", "days"}, {"value", retentionDays()}});
+    } else if (action == "capture") {
+        config = Settings::parse(j.at("settings"));
+        if (ticket.empty())
+            save();
+        start(j.value("video", false));
+    } else if (action == "save") {
+        config = Settings::parse(j.at("settings"));
+        save();
+    } else if (action == "test") {
+        config = Settings::parse(j.at("settings"));
+        save();
+#ifdef CUEFRAME_CHECKS
+        if (!fixture)
+            throw std::runtime_error("A synthetic source is required in UI tests");
+#endif
+        audition.start(config, [this](json v) { post(std::move(v)); }, std::move(fixture));
+        testing = true;
+    } else if (action == "finishTest") {
+        audition.finish();
+    } else if (action == "adjustTest") {
+        audition.adjust(config, [this](json v) { post(std::move(v)); });
+    } else if (action == "cancelTest") {
+        audition.stop();
+        testing = false;
+    } else if (action == "micsettings") {
+        ShellExecuteW(nullptr, L"open", L"ms-settings:privacy-microphone", nullptr, nullptr, SW_SHOW);
+    } else if (action == "refresh") {
+        send({{"event", "devices"}, {"devices", devices()}});
+    } else if (action == "compact") {
+        collapse(j.value("value", true));
+    } else if (action == "drag") {
+        ReleaseCapture();
+        PostMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, GetMessagePos());
+    } else if (action == "history") {
+        history(j.value("refresh", false) ? "*" : "");
+    } else if (action == "historyPin" || action == "historyDelete") {
+        if (isDraft(current))
+            throw std::runtime_error("请先处理当前草稿");
+        auto name = j.at("name").get<string>();
+        auto file = clips() / wide(name);
+        auto edit = action == "historyDelete"   ? SavedAction::erase
+                    : j.at("value").get<bool>() ? SavedAction::pin
+                                                : SavedAction::unpin;
+        editSaved(file, j.at("revision").get<string>(), edit);
+        if (edit == SavedAction::erase && file == current)
+            current.clear();
+        history(name);
+    } else if (action == "folder") {
+        reveal(clips());
+    } else if (action == "open") {
+        if (isDraft(current))
+            return;
+        auto p = clips() / wide(j.value("name", ""));
+        if (isClip(p))
+            display(p);
+        else
+            throw std::runtime_error("素材已被移走");
+    } else if (action == "reveal" || action == "copy" || action == "pasteImage" || action == "deliver" ||
+               action == "keep" || action == "discard" || action == "pin") {
+        if ((!isClip(current) && !isDraft(current)) || utf8(current.filename().native()) != j.value("name", ""))
+            throw std::runtime_error("请先打开要使用的素材");
+        if (action == "discard") {
+            discard(current);
+            current.clear();
+            send({{"event", "discarded"}});
+            return;
+        }
+        if (action == "pin" || action == "keep") {
+            if (isClip(current)) {
+                if (action != "pin")
+                    throw std::runtime_error("素材已经保存");
+                editSaved(current, j.at("revision").get<string>(),
+                          j.at("value").get<bool>() ? SavedAction::pin : SavedAction::unpin);
+                updateClip();
+            } else
+                keepCurrent(action == "pin" && j.value("value", true));
+            return;
+        }
+        if ((action == "copy" || action == "deliver") && isDraft(current))
+            keepCurrent(false);
+        if (action == "reveal" && isClip(current))
+            reveal(current);
+        if (action == "copy") {
+            if (!copyText(hwnd, wide(message(current))))
+                throw std::runtime_error("剪贴板被占用，请再试一次");
+            send({{"event", "toast"}, {"text", "已复制。到目标对话粘贴即可。"}});
+        }
+        if (action == "pasteImage" && current.extension() == L".png") {
+            Gdiplus::Bitmap bmp(current.c_str());
+            if (bmp.GetLastStatus() != Gdiplus::Ok)
+                throw std::runtime_error("无法读取图片");
+            Surface s(bmp.GetWidth(), bmp.GetHeight());
+            {
+                Gdiplus::Graphics g(s.dc);
+                g.DrawImage(&bmp, 0, 0, s.w, s.h);
+            }
+            if (!s.clipboard(hwnd))
+                throw std::runtime_error("无法复制图片，请重试");
+            send({{"event", "toast"}, {"text", "图片已复制"}});
+        }
+        if (action == "deliver") {
+            if (ticket.empty() || waitingAck || draftDone)
+                throw std::runtime_error("这次请求已处理，请从对话重新打开随讲");
+            publishSelection(ticket, current);
+            waitingAck = true;
+            waitingSince = now();
+            readyName = utf8(current.filename().native());
+            SetTimer(hwnd, 3, 500, nullptr);
+            send({{"event", "waiting"}});
+        }
+    }
+}
+void Studio::shutdown() {
+    audition.stop();
+    routeKeys(KeyMode::offline);
+    if (!ticket.empty() && !draftDone && !waitingAck) {
+        try {
+            closePanel(ticket);
+        } catch (...) {
+        }
+    }
+    if (controller)
+        controller->Close();
+    web.Reset();
+    controller.Reset();
+}
+HRESULT Studio::attach(ICoreWebView2Controller* instance) {
+    controller = instance;
+    check(controller->get_CoreWebView2(&web), "网页控件不可用");
+    ComPtr<ICoreWebView2Settings> prefs;
+    web->get_Settings(&prefs);
+    prefs->put_AreDefaultContextMenusEnabled(FALSE);
+    prefs->put_AreDevToolsEnabled(FALSE);
+    ComPtr<ICoreWebView2Settings3> settings3;
+    if (SUCCEEDED(prefs.As(&settings3)))
+        settings3->put_AreBrowserAcceleratorKeysEnabled(FALSE);
+    prefs->put_IsStatusBarEnabled(FALSE);
+    prefs->put_IsZoomControlEnabled(FALSE);
+    ComPtr<ICoreWebView2_3> bridge;
+    check(web.As(&bridge), "请更新 Microsoft Edge WebView2 Runtime");
+    check(bridge->SetVirtualHostNameToFolderMapping(L"studio.cueframe.invalid", (root() / L"ui").c_str(),
+                                                    COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY),
+          "找不到界面资源");
+    check(bridge->SetVirtualHostNameToFolderMapping(L"clips.cueframe.invalid", clips().c_str(),
+                                                    COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS),
+          "无法预览本地文件");
+    check(bridge->SetVirtualHostNameToFolderMapping(L"drafts.cueframe.invalid", drafts().c_str(),
+                                                    COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS),
+          "无法预览本机草稿");
+    ComPtr<ICoreWebView2Controller2> c2;
+    if (SUCCEEDED(controller.As(&c2)))
+        c2->put_DefaultBackgroundColor(
+            {255, BYTE((gate::panel >> 16) & 0xff), BYTE((gate::panel >> 8) & 0xff), BYTE(gate::panel & 0xff)});
+    EventRegistrationToken reg{};
+    web->add_NavigationStarting(
+        Callback<ICoreWebView2NavigationStartingEventHandler>([](ICoreWebView2*,
+                                                                 ICoreWebView2NavigationStartingEventArgs* args) {
+            PWSTR url = nullptr;
+            args->get_Uri(&url);
+            args->put_Cancel(!url || wcscmp(url, appUrl) != 0);
+            CoTaskMemFree(url);
+            return S_OK;
+        }).Get(),
+        &reg);
+    web->add_NewWindowRequested(
+        Callback<ICoreWebView2NewWindowRequestedEventHandler>([](ICoreWebView2*,
+                                                                 ICoreWebView2NewWindowRequestedEventArgs* args) {
+            args->put_Handled(TRUE);
+            return S_OK;
+        }).Get(),
+        &reg);
+    web->add_WebMessageReceived(
+        Callback<ICoreWebView2WebMessageReceivedEventHandler>([this](ICoreWebView2*,
+                                                                     ICoreWebView2WebMessageReceivedEventArgs* args) {
+            PWSTR src = nullptr;
+            args->get_Source(&src);
+            bool ok = src && !wcscmp(src, appUrl);
+            CoTaskMemFree(src);
+            if (!ok)
+                return S_OK;
+            PWSTR content = nullptr;
+            if (SUCCEEDED(args->get_WebMessageAsJson(&content))) {
+                auto j = json::parse(utf8(content), nullptr, false);
+                CoTaskMemFree(content);
+                if (j.is_object())
+                    try {
+                        receive(j);
+                    } catch (const std::exception& e) {
+                        error(e.what());
+                    }
+            }
+            return S_OK;
+        }).Get(),
+        &reg);
+    fitFrame();
+    return web->Navigate(appUrl);
+}
+void Studio::launchWeb() {
+    if (!fs::exists(root() / L"ui" / L"Index.html"))
+        throw std::runtime_error("缺少界面文件，请解压完整的随讲插件目录");
+    auto hr = CreateCoreWebView2EnvironmentWithOptions(
+        nullptr, (data() / L"WebView").c_str(), nullptr,
+        Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>([this](HRESULT status,
+                                                                                    ICoreWebView2Environment* env) {
+            if (FAILED(status) || !env) {
+                setupFailure("无法创建 WebView2 环境。请安装或修复 Microsoft Edge WebView2 Runtime。");
+                return S_OK;
+            }
+            return env->CreateCoreWebView2Controller(
+                hwnd, Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+                          [this](HRESULT status, ICoreWebView2Controller* control) {
+                              try {
+                                  check(status, "无法创建随讲界面");
+                                  check(attach(control), "无法加载随讲界面");
+                              } catch (const std::exception& e) {
+                                  setupFailure(e.what());
+                              }
+                              return S_OK;
+                          })
+                          .Get());
+        }).Get());
+    if (FAILED(hr)) {
+        if (MessageBoxW(hwnd, L"随讲需要 Microsoft Edge WebView2 Runtime 显示面板。前往微软官方下载页？",
+                        L"缺少 WebView2", MB_YESNO | MB_ICONINFORMATION) == IDYES)
+            ShellExecuteW(nullptr, L"open", L"https://developer.microsoft.com/microsoft-edge/webview2/", nullptr,
+                          nullptr, SW_SHOW);
+        PostMessageW(hwnd, exitNow, 0, 0);
+    }
+}
+LRESULT CALLBACK Studio::dispatch(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCCREATE) {
+        auto s = static_cast<Studio*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
+        s->hwnd = h;
+        SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)s);
+    }
+    auto s = reinterpret_cast<Studio*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+    if (!s)
+        return DefWindowProcW(h, msg, wp, lp);
+    try {
+        return s->handle(msg, wp, lp);
+    } catch (const std::exception& e) {
+        s->error(e.what());
+        return 0;
+    }
+}
+LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
+    if (taskbarCreated && msg == taskbarCreated) {
+        installTray();
+        return 0;
+    }
+    switch (msg) {
+    case trayMessage:
+        trayAction(wp, lp);
+        return 0;
+    case WM_SYSCOMMAND:
+        if ((wp & 0xfff0) == SC_MINIMIZE) {
+            hideToTray();
+            return 0;
+        }
+        break;
+    case InstanceGate::inspect:
+        if (overlay) {
+            if (overlay->parked())
+                return InstanceGate::reviewing;
+            if (overlay->selecting())
+                return InstanceGate::selecting;
+            if (overlay->ready())
+                return InstanceGate::selectionReady;
+            if (overlay->saving())
+                return InstanceGate::saving;
+            return overlay->paused() ? InstanceGate::paused : InstanceGate::recording;
+        }
+        if (!webReady)
+            return InstanceGate::launching;
+        if (tucked)
+            return InstanceGate::tray;
+        if (testing || confirming || waitingAck || isDraft(current) || keyMode == KeyMode::editing)
+            return InstanceGate::protectedView;
+        return compact ? InstanceGate::bubble : InstanceGate::window;
+    case WM_COPYDATA: {
+        const auto* data = reinterpret_cast<const COPYDATASTRUCT*>(lp);
+        if (data && data->dwData == InstanceGate::activateBubble && !data->cbData)
+            return activate("", true);
+        if (!data || data->dwData != InstanceGate::activate)
+            return FALSE;
+        if (!data->cbData)
+            return activate("");
+        if (data->cbData != 32 || !data->lpData)
+            return FALSE;
+        return activate(string(static_cast<const char*>(data->lpData), 32));
+    }
+    case InstanceGate::refresh:
+        if (closing)
+            return 0;
+        switch (wp) {
+        case InstanceGate::checkHistory:
+            return !waitingAck && !confirming ? 1 : 0;
+        case InstanceGate::keysChanged:
+            refreshKeys();
+            return keyMode == KeyMode::normal ? 1 : 2;
+        case InstanceGate::preferencesChanged:
+            config = Settings::parse(readJson(data() / L"settings.json"));
+            send({{"event", "preferences"}, {"settings", config.serialize()}, {"days", retentionDays()}});
+            return overlay || testing ? 2 : 1;
+        case InstanceGate::historyChanged:
+            if (!current.empty() && !isDraft(current) && !waitingAck) {
+                if (isClip(current))
+                    updateClip();
+                else {
+                    send({{"event", "removed"}, {"name", utf8(current.filename().native())}});
+                    current.clear();
+                }
+            }
+            send({{"event", "historyChanged"}});
+            return 1;
+        }
+        return 0;
+    case InstanceGate::retire:
+        if (closing)
+            return 1;
+        if (!canSwitch())
+            return 2;
+        closing = true;
+        PostMessageW(hwnd, exitNow, 0, 0);
+        return 1;
+    case WM_WTSSESSION_CHANGE:
+        if (wp == WTS_SESSION_LOCK || wp == WTS_CONSOLE_DISCONNECT || wp == WTS_REMOTE_DISCONNECT) {
+            audition.finish();
+            if (overlay)
+                overlay->pauseForLock();
+        }
+        return 0;
+    case WM_DPICHANGED: {
+        RECT r = *reinterpret_cast<RECT*>(lp);
+        SetWindowPos(hwnd, nullptr, r.left, r.top, width(r), height(r), SWP_NOZORDER | SWP_NOACTIVATE);
+        return 0;
+    }
+    case WM_NCCALCSIZE:
+        return 0;
+    case WM_NCACTIVATE:
+        return TRUE;
+    case WM_NCPAINT:
+        return 0;
+    case WM_NCHITTEST: {
+        if (compact || fullscreen)
+            return HTCLIENT;
+        POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        ScreenToClient(hwnd, &p);
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        int edge = MulDiv(5, GetDpiForWindow(hwnd), 96);
+        bool l = p.x < edge, r = p.x >= rc.right - edge, t = p.y < edge, b = p.y >= rc.bottom - edge;
+        if (t)
+            return l ? HTTOPLEFT : r ? HTTOPRIGHT : HTTOP;
+        if (b)
+            return l ? HTBOTTOMLEFT : r ? HTBOTTOMRIGHT : HTBOTTOM;
+        return l ? HTLEFT : r ? HTRIGHT : HTCLIENT;
+    }
+    case refreshMessage:
+        refreshKeys();
+        return 0;
+    case WM_HOTKEY:
+        if (wp >= hotStart && wp < hotStart + 2 && owned[wp - hotStart] && canSwitch()) {
+            auto key = bindings[wp - hotStart];
+            if (key.vk == HIWORD(lp) && key.flags == LOWORD(lp))
+                send({{"event", "shortcut"}, {"video", wp == hotStart + 1}});
+        }
+        return 0;
+    case WM_SIZE:
+        if (wp != SIZE_MINIMIZED)
+            fitFrame();
+        return 0;
+    case WM_GETMINMAXINFO:
+        if (!compact && !fullscreen) {
+            auto i = reinterpret_cast<MINMAXINFO*>(lp);
+            int d = GetDpiForWindow(hwnd);
+            i->ptMinTrackSize = {MulDiv(360, d, 96), MulDiv(420, d, 96)};
+        }
+        return 0;
+    case WM_TIMER:
+        if (wp == trayTimer)
+            installTray();
+        if (wp == 3)
+            syncTicket();
+        if (wp == 4 && !overlay && !waitingAck)
+            cleanExpired();
+        if (wp == 5 && !closing && !overlay && InstanceGate::dismissLegacy()) {
+            activate("");
+            if (IsIconic(hwnd))
+                ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+        }
+        return 0;
+    case packet: {
+        std::deque<json> pending;
+        {
+            std::lock_guard guard(inboxLock);
+            pending.swap(inbox);
+        }
+        for (auto& m : pending) {
+            if (m.value("event", "") == "audition" || m.value("event", "") == "error")
+                testing = false;
+            send(m);
+        }
+        return 0;
+    }
+    case completed:
+        endCapture();
+        return 0;
+    case WM_CLOSE:
+        checkClose();
+        return 0;
+    case exitNow:
+        if (overlay) {
+            overlay->requestClose();
+            return 0;
+        }
+        closing = true;
+        shutdown();
+        DestroyWindow(hwnd);
+        return 0;
+    case WM_DESTROY:
+        removeTray();
+        WTSUnRegisterSessionNotification(hwnd);
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+bool Studio::canSwitch() const {
+    return !closing && !overlay && !fullscreen && !waitingAck && !testing && !confirming && !isDraft(current) &&
+           keyMode != KeyMode::editing;
+}
+void Studio::revealLauncher(bool asBubble) {
+    if (!webReady) {
+        requestBubble = asBubble;
+        return;
+    }
+    const bool fromTray = std::exchange(tucked, false);
+    if (fullscreen)
+        fitVideo(false);
+    if (IsIconic(hwnd))
+        ShowWindow(hwnd, SW_RESTORE);
+    if (compact != asBubble && (!asBubble || (!testing && !confirming && keyMode != KeyMode::editing)))
+        collapse(asBubble);
+    if (!(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE)) {
+        // The old position can belong to a disconnected display, and a bubble
+        // can be dragged so far that the grip is no longer reachable.
+        RECT box{};
+        GetWindowRect(hwnd, &box);
+        POINT mouse{};
+        GetCursorPos(&mouse);
+        auto area = workArea(rect(mouse.x, mouse.y, 1, 1));
+        int w = min(width(box), width(area)), h = min(height(box), height(area));
+        if (box.left < area.left || box.right > area.right || box.top < area.top || box.bottom > area.bottom ||
+            (compact && !fromTray)) {
+            auto inset = MulDiv(gate::inset, GetDpiForWindow(hwnd), 96);
+            int x = compact ? max<LONG>(area.left, area.right - w - inset) : area.left + (width(area) - w) / 2;
+            int y =
+                compact ? clamp<int>(mouse.y - h / 2, area.top, area.bottom - h) : area.top + (height(area) - h) / 2;
+            SetWindowPos(hwnd, compact ? HWND_TOPMOST : HWND_NOTOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+        if (!IsWindowVisible(hwnd))
+            ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
+    } else if (!IsWindowVisible(hwnd))
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    if (controller)
+        controller->put_IsVisible(TRUE);
+    fitFrame();
+}
+bool Studio::activate(const string& id, bool asBubble) {
+    if (closing)
+        return false;
+    if (hwnd && overlay) {
+        // An empty ticket is a user re-opening the app. A panel must never
+        // adopt another selection or redirect the running capture.
+        if (!id.empty() && id != ticket)
+            return false;
+        if (!overlay->running())
+            return false;
+        if (overlay->selecting()) {
+            requestBubble = asBubble;
+            reopening = true;
+            overlay->requestClose();
+        } else if (overlay->ready()) {
+            bool prompt = !overlay->parked();
+            overlay->park();
+            requestBubble = asBubble;
+            reopening = true;
+            revealLauncher(false);
+            if (prompt)
+                send({{"event", "selectionPending"}});
+        } else
+            overlay->revealTools();
+        return true;
+    }
+    if (hwnd)
+        revealLauncher(asBubble);
+    if (id.empty() || id == ticket)
+        return true;
+    if (!canSwitch() || !validToken(id))
+        return false;
+    auto request = readJson(receipt(id));
+    if (request.value("state", "") != "pending")
+        return false;
+    // A panel can replace an idle request. Its new identity must never
+    // inherit another conversation's media or unacknowledged delivery.
+    auto next = request.value("mode", "home");
+    auto prefs =
+        Settings::parse(request.contains("settings") ? request.at("settings") : readJson(data() / L"settings.json"));
+    if (!ticket.empty() && !draftDone)
+        closePanel(ticket);
+    current.clear();
+    readyName.clear();
+    ticket = id;
+    draftDone = false;
+    initial = true;
+    mode = next;
+    config = prefs;
+    if (hwnd) {
+        SetWindowTextW(hwnd, (L"随讲 · CueFrame   /   " + wide(ticket.substr(0, 4))).c_str());
+        SetTimer(hwnd, 3, 1400, nullptr);
+        if (webReady)
+            receive({{"action", "ready"}});
+    }
+    return true;
+}
+int Studio::run(string id, bool asBubble) {
+    requestBubble = asBubble;
+    InstanceGate gate;
+    if (!gate.enter(id, InstanceGate::version(), asBubble))
+        return 0;
+    config = Settings::parse(readJson(data() / L"settings.json"));
+    if (!id.empty() && !activate(id))
+        return 0;
+    WNDCLASSEXW wc{sizeof(wc)};
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpfnWndProc = dispatch;
+    wc.lpszClassName = InstanceGate::windowClass();
+    wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(101));
+    wc.hIconSm =
+        static_cast<HICON>(LoadImageW(wc.hInstance, MAKEINTRESOURCEW(101), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
+                                      GetSystemMetrics(SM_CYSMICON), LR_SHARED));
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hbrBackground =
+        CreateSolidBrush(RGB((gate::panel >> 16) & 0xff, (gate::panel >> 8) & 0xff, gate::panel & 0xff));
+    RegisterClassExW(&wc);
+    POINT cursor{};
+    GetCursorPos(&cursor);
+    auto wa = workArea(rect(cursor.x, cursor.y, 1, 1));
+    auto dpi = GetDpiForSystem();
+    int w = min(width(wa), MulDiv(424, dpi, 96)), h = min(height(wa), MulDiv(462, dpi, 96));
+    wstring caption = L"随讲 · CueFrame";
+    if (!ticket.empty())
+        caption += L"   /   " + wide(ticket.substr(0, 4));
+    hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, caption.c_str(), frameStyle,
+                           wa.left + (width(wa) - w) / 2, wa.top + (height(wa) - h) / 2, w, h, nullptr, nullptr,
+                           wc.hInstance, this);
+    if (!hwnd)
+        throw std::runtime_error("无法创建窗口");
+    gate.ready(hwnd);
+    installTray();
+    WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
+    cleanExpired();
+    SetTimer(hwnd, 4, 15 * 60 * 1000, nullptr);
+    SetTimer(hwnd, 5, 1800, nullptr);
+    if (!ticket.empty())
+        SetTimer(hwnd, 3, 1400, nullptr);
+    makeDark(hwnd);
+    fitFrame();
+    ShowWindow(hwnd, SW_SHOWNORMAL);
+    launchWeb();
+    MSG msg{};
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    return int(msg.wParam);
+}
+} // namespace cf
+
+namespace cf {
+void Studio::fitVideo(bool full) {
+    if (full == fullscreen || compact || !hwnd)
+        return;
+    RECT target = beforeFullscreen;
+    if (full) {
+        MONITORINFO monitor{sizeof(monitor)};
+        if (!GetWindowRect(hwnd, &beforeFullscreen) ||
+            !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor))
+            return;
+        target = monitor.rcMonitor;
+#ifdef CUEFRAME_CHECKS
+        // The synthetic player must stay outside the interactive desktop.
+        target = rect(desktop().left - 2600, desktop().top - 1600, 1280, 720);
+#endif
+    }
+    fullscreen = full;
+    SetWindowLongPtrW(hwnd, GWL_STYLE, (full ? WS_POPUP | WS_SYSMENU : frameStyle) | WS_VISIBLE);
+    SetWindowPos(hwnd, nullptr, target.left, target.top, width(target), height(target),
+                 SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER);
+    fitFrame();
+    send({{"event", "fullscreen"}, {"value", fullscreen}});
+}
+void Studio::fitFrame() {
+    RECT r{};
+    if (!GetClientRect(hwnd, &r) || width(r) <= 0 || height(r) <= 0)
+        return;
+    auto dpi = GetDpiForWindow(hwnd);
+    int radius = MulDiv(2 * (compact ? 2 * gate::radius : gate::panelRadius), dpi, 96);
+    SetWindowRgn(hwnd, fullscreen ? nullptr : CreateRoundRectRgn(0, 0, width(r) + 1, height(r) + 1, radius, radius),
+                 TRUE);
+    if (controller) {
+        int pad = compact || fullscreen ? 0 : MulDiv(gate::space, dpi, 96);
+        InflateRect(&r, -pad, -pad);
+        controller->put_Bounds(r);
+    }
+}
+void Studio::checkClose() {
+    if (fullscreen)
+        fitVideo(false);
+    if (overlay) {
+        if (!overlay->parked())
+            overlay->requestClose();
+        return;
+    }
+    if (isDraft(current) && webReady) {
+        send({{"event", "closing"}});
+        return;
+    }
+    PostMessageW(hwnd, exitNow, 0, 0);
+}
+void Studio::releaseKeys() {
+    for (int i = 0; i < 2; ++i) {
+        if (owned[i])
+            UnregisterHotKey(hwnd, hotStart + i);
+        owned[i] = false;
+    }
+}
+void Studio::routeKeys(KeyMode mode) {
+    // A recorder, a key editor and a launcher must never all interpret the
+    // same key. Publish only the role and busy state, never a panel ticket.
+    if (keyMode == KeyMode::offline && mode != KeyMode::offline)
+        launcher = ticket.empty();
+    keyMode = mode;
+    releaseKeys();
+    if (mode == KeyMode::offline)
+        RemovePropW(hwnd, keyMarker);
+    else {
+        ULONG_PTR flags = launcher ? localWindow : linkedWindow;
+        if (mode == KeyMode::editing || mode == KeyMode::capturing)
+            flags |= suspended;
+        if (mode == KeyMode::capturing)
+            flags |= capturing;
+        SetPropW(hwnd, keyMarker, reinterpret_cast<HANDLE>(flags));
+    }
+    // Release the previous owner's Win32 registration before moving it.
+    for (auto peer : keyPeers(hwnd).windows)
+        if (!SendMessageTimeoutW(peer, refreshMessage, 0, 0, SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 120, nullptr))
+            PostMessageW(peer, refreshMessage, 0, 0);
+    refreshKeys();
+}
+void Studio::refreshKeys() {
+    releaseKeys();
+    if (keyMode == KeyMode::offline)
+        return;
+    bindings = getBindings();
+    if (keyMode != KeyMode::normal)
+        return;
+    auto peers = keyPeers(hwnd);
+    // With two linked windows there is no unambiguous conversation target.
+    // A standalone launcher is always a local, unlinked destination.
+    bool here = launcher || peers.windows.empty();
+    vector<int> conflicts;
+    if (here && !(peers.flags & suspended)) {
+        for (int i = 0; i < 2; ++i) {
+            owned[i] = bindings[i].bind(hwnd, hotStart + i);
+            if (!owned[i] && bindings[i].vk)
+                conflicts.push_back(i);
+        }
+    }
+    if (webReady)
+        send({{"event", "bindings"},
+              {"keys", shortcuts(bindings)},
+              {"conflicts", conflicts},
+              {"scope", here                          ? "here"
+                        : (peers.flags & localWindow) ? "launcher"
+                                                      : "ambiguous"}});
+}
+void Studio::keepCurrent(bool pin) {
+    current = keep(current, pin);
+    updateClip();
+}
+void Studio::updateClip() {
+    json j = clipInfo(current);
+    j["event"] = "retained";
+    send(j);
+}
+void Studio::syncTicket() {
+    if (ticket.empty() || draftDone) {
+        KillTimer(hwnd, 3);
+        return;
+    }
+    auto j = readJson(receipt(ticket));
+    if (!webReady || j.empty())
+        return;
+    string state = j.value("state", "");
+    if (waitingAck && state == "delivered" && j.value("name", "") == readyName) {
+        waitingAck = false;
+        draftDone = true;
+        KillTimer(hwnd, 3);
+        send({{"event", "ack"}, {"name", readyName}});
+        return;
+    }
+    if (state == "closed" || (waitingAck && now() - waitingSince > 25 * second)) {
+        bool timedOut = waitingAck;
+        waitingAck = false;
+        KillTimer(hwnd, 3);
+        if (state != "closed")
+            closePanel(ticket);
+        ticket.clear();
+        SetWindowTextW(hwnd, L"随讲 · CueFrame");
+        send({{"event", "detached"}, {"timeout", timedOut}});
+    }
+}
+} // namespace cf

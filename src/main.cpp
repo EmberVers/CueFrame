@@ -1,0 +1,33 @@
+#include "common.h"
+#include "controls.h"
+#include "plugin.h"
+#include "studio.h"
+#include <commctrl.h>
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    int argc = 0;
+    LPWSTR* args = CommandLineToArgvW(GetCommandLineW(), &argc);
+    auto arg = [&](int i) -> std::wstring { return args && i < argc ? args[i] : L""; };
+    auto mode = arg(1);
+    if (mode == L"--cli") {
+        cf::vector<cf::string> parts;
+        for (int i = 2; i < argc; ++i)
+            parts.push_back(cf::utf8(arg(i)));
+        LocalFree(args);
+        return cf::cli(parts);
+    }
+    auto ticket = cf::utf8(arg(2));
+    LocalFree(args);
+    if (mode == L"--mcp")
+        return cf::serve();
+    try {
+        INITCOMMONCONTROLSEX ic{sizeof(ic), ICC_STANDARD_CLASSES | ICC_WIN95_CLASSES};
+        InitCommonControlsEx(&ic);
+        cf::Runtime runtime;
+        cf::Studio window;
+        return window.run(mode == L"--panel" && cf::validToken(ticket) ? ticket : "", mode == L"--bubble");
+    } catch (const std::exception& e) {
+        MessageBoxW(nullptr, cf::wide(e.what()).c_str(), L"随讲 · CueFrame", MB_ICONERROR);
+        return 1;
+    }
+}

@@ -1,0 +1,266 @@
+"""Exercise the packaged web frontend with synthetic desktop and MCP bridges."""
+from pathlib import Path
+import json, subprocess, sys
+from playwright.sync_api import sync_playwright
+base=Path(__file__).resolve().parents[1]
+plugin=base/'plugin'
+out=base/'build'/'ui'
+out.mkdir(parents=True,exist_ok=True)
+url=(plugin/'ui'/'Index.html').as_uri()
+def native(page):
+    page.add_init_script("""
+    window.messages=[];
+    let feedback,selectionReplies=0;
+    window.chrome ||= {};
+    window.chrome.webview={addEventListener:(_,f)=>{feedback=f;window.recv=data=>f({data})},
+        postMessage:j=>{messages.push(j);
+        if(j.action==='selectionChoice')document.documentElement.dataset.selectionReplies=String(++selectionReplies);
+        if(j.action==='ready')window.recv({event:'init',settings:{},devices:[{name:'测试麦克风',id:'demo'}],mode:'home',link:'demo'});}};
+    """)
+    page.goto(url)
+    assert page.evaluate('messages[0].action')=='ready'
+    page.screenshot(path=out/'home.png')
+    for reply,decision in enumerate(['cancel','escape','discard'],1):
+        page.evaluate("recv({event:'selectionPending'});recv({event:'selectionPending'})")
+        dialog=page.locator('#pendingSelection')
+        assert dialog.is_visible() and page.locator('dialog[open]').count()==1
+        if decision=='escape':
+            page.keyboard.press('Escape')
+        else:
+            if decision=='cancel':
+                page.screenshot(path=out/'recover.png')
+            dialog.get_by_role('button',name='放弃选区' if decision=='discard' else '继续标注').click()
+        # Wait on the actual bridge reply without compiling a predicate in the CSP-protected page.
+        page.locator(f'html[data-selection-replies="{reply}"]').wait_for(state='attached',timeout=5000)
+        dialog.wait_for(state='hidden',timeout=5000)
+        assert page.evaluate('messages.at(-1)')=={'action':'selectionChoice','discard':decision=='discard'}
+        page.evaluate('messages.push({action:"checked"})')
+    assert page.evaluate("messages.filter(x=>x.action==='selectionChoice').length")==3
+    assert not page.evaluate("messages.some(x=>['capture','discard','test'].includes(x.action))")
+    page.get_by_role('radio',name='60',exact=True).click()
+    page.locator('input[data-key=system]').check()
+    page.get_by_role('button',name='录屏讲解').click()
+    cfg=page.evaluate("messages.at(-1)")
+    assert cfg['action']=='capture' and cfg['settings']['fps']==60 and cfg['settings']['system'] and cfg['video']
+    assert page.get_by_role('radio',name='快捷键').count()==0 and not page.get_by_role('button',name='快捷键').count()
+    page.locator('#checkMic').click()
+    page.evaluate("recv({event:'level',duration:1,input:0.01,out:0.2})")
+    assert page.locator('#checkMic').inner_text().startswith('结束')
+    assert page.locator('#compactBtn').is_disabled()
+    page.locator('#checkMic').click()
+    assert page.evaluate('messages.at(-1).action')=='finishTest'
+    page.evaluate("recv({event:'audition',duration:1.02,heard:true,max:0.01,peak:0.2,suggest:17})")
+    assert page.locator('#rawPlay').is_visible() and page.locator('#processedPlay').is_visible()
+    page.screenshot(path=out/'audition.png',full_page=True)
+    page.locator('#applyGain').click()
+    assert page.evaluate('messages.at(-2).settings.gain')==17
+    page.locator('#settingsBtn').click()
+    page.screenshot(path=out/'prefs.png',full_page=True)
+    assert page.get_by_role('radio',name='快捷键').count()==1 and not page.get_by_role('button',name='快捷键').count()
+    page.get_by_role('radio',name='快捷键').click()
+    page.locator('#idleKeys [aria-pressed]').first.click()
+    assert page.evaluate('messages.at(-1).action')=='listenKeys'
+    before=page.evaluate("messages.filter(m=>m.action==='capture').length")
+    page.evaluate("recv({event:'shortcut',video:true})")
+    assert page.evaluate("messages.filter(m=>m.action==='capture').length")==before
+    page.keyboard.press('Control+Alt+J')
+    assert page.evaluate('messages.at(-1).vk')==74
+    page.evaluate("""recv({event:'bindings',keys:[{vk:74,label:'Ctrl+Alt+J'}],scope:'launcher'});
+        recv({event:'error',error:'快捷键已被占用'})""")
+    assert page.locator('#shotKey').inner_text()=='PNG'
+    assert '独立窗口' in page.locator('#keyScope').inner_text()
+    assert page.locator('#notice').is_visible()
+    page.get_by_role('radio',name='声音').click()
+    assert page.locator('#permission').is_hidden() and page.locator('#notice').is_hidden()
+    page.locator('#backBtn').click()
+    assert not page.locator("#home").is_hidden()
+    page.set_viewport_size({'width':330,'height':560})
+    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+    page.screenshot(path=out/'narrow.png')
+    page.locator('#dismissTest').click()
+    page.evaluate("""recv({event:'bindings',keys:[{vk:134,label:'Ctrl+Shift+Alt+F23'},
+        {vk:135,label:'Ctrl+Shift+Alt+F24'}]})""")
+    for w in (330,350,381,414):
+        page.set_viewport_size({'width':w,'height':452})
+        assert page.evaluate("""[...document.querySelectorAll('.main-action span')].every(
+            e=>e.getBoundingClientRect().right+6<=e.parentElement.getBoundingClientRect().right &&
+            e.getBoundingClientRect().bottom<=e.parentElement.getBoundingClientRect().bottom)""")
+        page.screenshot(path=out/f'long{w}.png')
+    page.evaluate("recv({event:'compact',value:true}); document.getElementById('toast').hidden=true")
+    page.set_viewport_size({'width':133,'height':37})
+    assert page.evaluate("""[...document.querySelectorAll('#bubble button,#drag')].every(el=>{
+        const r=el.getBoundingClientRect()
+        return r.x>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&r.height>=25&&r.width>=15
+    })""")
+    page.locator('#bubble [data-act=video]').hover()
+    page.wait_for_timeout(480)
+    assert not page.locator('[role=tooltip]:visible').count()
+    page.screenshot(path=out/'bubble.png')
+    page.close()
+def gate_settings(page):
+    page.add_init_script("""
+    window.messages=[];window.chrome||={};
+    window.chrome.webview={
+      addEventListener:(_,fn)=>{window.recv=data=>fn({data})},
+      postMessage:j=>{messages.push(j);if(j.action==='ready')recv({
+        event:'init',settings:{},devices:[{id:'test',name:'测试麦克风'},{id:'speaker',name:'USB Device'}],mode:'home'
+      })}
+    }""")
+    page.goto(url)
+    def writes():
+        return page.evaluate("messages.filter(m=>m.action==='save').map(m=>m.settings)")
+    def fits():
+        assert page.evaluate("""document.documentElement.scrollWidth<=innerWidth &&
+            document.documentElement.scrollHeight<=innerHeight""")
+    fits()
+    page.locator('#settingsBtn').click()
+    page.locator('#device').click()
+    page.locator('[popover]:popover-open input').first.fill('USB')
+    page.get_by_role('option',name='USB Device').click()
+    assert writes()[-1]['device']=='speaker'
+    page.locator('#device').click()
+    page.keyboard.press('Escape')
+    assert page.locator('#audioTab').is_visible()
+    writes_before=writes()
+    field=page.locator('#gain input')
+    field.focus()
+    field.fill('26')
+    page.keyboard.press('Escape')
+    assert field.input_value()=='10' and page.locator('#audioTab').is_visible()
+    track=page.locator('#gain [role=slider]').bounding_box()
+    page.mouse.move(track['x']+track['width']*.8,track['y']+track['height']/2)
+    page.mouse.down()
+    assert int(field.input_value())>=23
+    page.keyboard.press('Escape')
+    page.mouse.up()
+    assert field.input_value()=='10' and page.locator('#audioTab').is_visible()
+    assert writes_before==writes()
+    page.locator('#gain [role=slider]').press('ArrowRight')
+    assert writes()[-1]['gain']==11
+    page.locator('label[for=enhance]').click()
+    assert writes()[-1]['enhance']==False
+    page.locator('#systemVolume [role=slider]').press('End')
+    assert writes()[-1]['systemVolume']==100
+    fits()
+    page.get_by_role('radio',name='录制',exact=True).click()
+    page.locator('#maxEdge').click()
+    page.get_by_role('option',name='原始尺寸优先').click()
+    assert writes()[-1]['maxEdge']==0
+    page.locator('label[for=follow]').click()
+    assert writes()[-1]['follow']==False
+    page.get_by_text('鼠标指针',exact=True).click()
+    assert writes()[-1]['cursor']==False
+    page.locator('#days').click()
+    page.get_by_role('option',name='30 天后',exact=True).click()
+    assert page.evaluate("messages.at(-1)")==dict(action='days',days=30)
+    page.evaluate("recv({event:'days',value:30})")
+    assert page.locator('#days').inner_text()=='30 天后'
+    fits()
+    page.get_by_role('radio',name='快捷键').click()
+    page.locator('#idleKeys [aria-pressed]').first.click()
+    page.keyboard.press('Escape')
+    assert page.evaluate('messages.at(-1)')==dict(action='listenKeys',value=False)
+    assert page.locator('#keyTab').is_visible()
+    fits()
+    page.keyboard.press('Escape')
+    assert page.locator('#home').is_visible()
+    assert page.locator('#micInfo').inner_text()=='+11 dB'
+    page.get_by_role('radio',name='高清').click()
+    assert writes()[-1]['quality']==2
+    fits()
+    page.set_viewport_size(dict(width=350,height=410))
+    fits()
+    page.close()
+
+def history(page, touch=False):
+    page.add_init_script("""
+    window.messages=[];
+    window.chrome ||= {};
+    window.chrome.webview={addEventListener:(_,f)=>{window.recv=data=>f({data})},
+      postMessage:j=>{messages.push(j);
+        if(j.action==='ready')recv({event:'init',settings:{},devices:[],mode:'home'})}}
+    """)
+    page.goto(url)
+    page.set_default_timeout(3000)
+    saved=dict(name='CueFrame-20261213-033419-0a9bf76b.mp4',video=True,pinned=True,bytes=313824,revision='old')
+    def show(items,changed=''):
+        page.evaluate("payload=>recv(payload)",dict(event='history',items=items,changed=changed))
+    show([saved])
+    row=page.locator('.history-entry').first
+    pin=row.locator('.history-pin')
+    tools=row.locator('.history-tools')
+    remove=row.locator('.history-remove')
+    opened=row.locator('.history-open')
+    opacity=lambda: tools.evaluate("el=>Number(getComputedStyle(el).opacity)")
+    if touch:
+        assert opacity()==1
+        pin.tap()
+        assert page.evaluate('messages.at(-1).action')=='historyPin'
+        page.close()
+        return
+    assert opacity()==0
+    start=row.bounding_box()
+    text=opened.locator('span').bounding_box()
+    page.screenshot(path=out/'history-idle.png')
+    row.hover()
+    assert opacity()==1 and start==row.bounding_box() and text==opened.locator('span').bounding_box()
+    assert pin.get_attribute('aria-label')=='取消固定'
+    page.screenshot(path=out/'history-hover.png')
+    pin.click()
+    assert page.evaluate('messages.at(-1)')==dict(action='historyPin',name=saved['name'],revision='old',value=False)
+    updated=dict(saved,pinned=False,revision='updated',expires=1800000000)
+    show([updated],updated['name'])
+    assert pin.get_attribute('aria-pressed')=='false'
+    assert pin.get_attribute('aria-label')=='固定保存' and '到期' in row.inner_text()
+    page.mouse.move(10,200)
+    assert opacity()==0
+    opened.focus()
+    page.keyboard.press('Tab')
+    assert opacity()==1 and pin.evaluate('el=>el===document.activeElement')
+    page.keyboard.press('Enter')
+    assert page.evaluate('messages.at(-1).value')==True
+    show([saved],saved['name'])
+    remove.click()
+    assert page.locator('#deleteDialog').is_visible()
+    assert page.get_by_role('button',name='取消',exact=True).evaluate('el=>el===document.activeElement')
+    page.screenshot(path=out/'history-delete.png')
+    page.evaluate("recv({event:'shortcut',video:true})")
+    page.keyboard.press('Escape')
+    assert page.locator('#history').is_visible() and not page.locator('#deleteDialog').is_visible()
+    assert not page.evaluate("messages.some(m=>['historyDelete','open','capture'].includes(m.action))")
+    remove.click()
+    page.get_by_role('button',name='永久删除',exact=True).click()
+    assert page.evaluate("messages.filter(m=>m.action==='historyDelete')")==[dict(action='historyDelete',name=saved['name'],revision='old')]
+    show([],saved['name'])
+    assert '还没有素材' in page.locator('#recent').inner_text()
+    many=[dict(saved,name=f'CueFrame-20261213-0334{i:02d}-0a9bf76b.mp4') for i in range(24)]
+    show(many)
+    page.evaluate("window.scrollTo(0,620)")
+    target=page.locator('.history-entry').nth(13)
+    target.hover()
+    assert target.locator('.history-tools').evaluate('e=>getComputedStyle(e).pointerEvents')=='auto'
+    target.locator('.history-pin').click()
+    offset=page.evaluate('scrollY')
+    show(many,many[13]['name'])
+    assert page.evaluate('scrollY')==offset and offset>0
+    target.locator('.history-open').click()
+    assert page.evaluate('messages.at(-1)')==dict(action='open',name=many[13]['name'])
+    page.close()
+
+with sync_playwright() as pw:
+    b=pw.chromium.launch(channel='chrome',headless=True)
+    errors=[]
+    p=b.new_page(viewport={'width':414,'height':452})
+    p.on('pageerror',lambda exc:errors.append(str(exc)))
+    native(p)
+    fields=b.new_page(viewport={'width':414,'height':452})
+    fields.set_default_timeout(3000)
+    fields.on('pageerror',lambda exc:errors.append(str(exc)))
+    gate_settings(fields)
+    for width,touch in [(330,True),(414,False)]:
+        h=b.new_page(viewport={'width':width,'height':452},has_touch=touch)
+        h.on('pageerror',lambda exc:errors.append(str(exc)))
+        history(h,touch)
+    b.close()
+    if errors: raise AssertionError(errors)
+    print("web UI assertions passed")

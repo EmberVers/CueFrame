@@ -1,0 +1,72 @@
+#pragma once
+#include "overlay.h"
+#include <WebView2.h>
+#include <wrl/event.h>
+namespace cf {
+class Studio {
+    friend struct StudioProbe;
+    friend struct Harness;
+    HWND hwnd = nullptr;
+    static constexpr UINT trayMessage = WM_APP + 36, trayTimer = 6;
+    bool trayActive = false, trayV4 = false, tucked = false;
+    UINT taskbarCreated = 0;
+    void installTray();
+    void removeTray();
+    void hideToTray();
+    void trayAction(WPARAM wp, LPARAM lp);
+    ComPtr<ICoreWebView2Controller> controller;
+    ComPtr<ICoreWebView2> web;
+    string ticket, mode = "home", readyName;
+    Tick waitingSince = 0;
+    Bindings bindings = getBindings();
+    bool owned[2] = {};
+    bool testing = false, confirming = false, closing = false;
+    Settings config;
+    bool compact = false, initial = true, waitingAck = false, draftDone = false, webReady = false;
+    RECT expanded{}, beforeFullscreen{};
+    bool fullscreen = false, requestBubble = false, reopening = false;
+    std::optional<CaptureType> captureFonts;
+    std::unique_ptr<Overlay> overlay;
+    Audition audition;
+    std::unique_ptr<Sound> fixture;
+    std::mutex inboxLock;
+    std::deque<json> inbox;
+    std::optional<Result> result;
+    fs::path current;
+    static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
+    LRESULT handle(UINT msg, WPARAM wp, LPARAM lp);
+    HRESULT attach(ICoreWebView2Controller* instance);
+    void error(const string& reason);
+    void setupFailure(const string& error);
+    void receive(const json& j);
+    bool canSwitch() const;
+    bool activate(const string& id, bool asBubble = false);
+    void revealLauncher(bool asBubble);
+    void post(json j);
+    void send(const json& j);
+    void collapse(bool asBubble);
+    void display(const fs::path& p, json info = json::object());
+    void history(const string& changed = {});
+    std::unique_ptr<Overlay> makeOverlay();
+    void start(bool record);
+    void shutdown();
+    void fitFrame();
+    void fitVideo(bool full);
+    enum class KeyMode { offline, normal, editing, capturing };
+    KeyMode keyMode = KeyMode::offline;
+    bool launcher = false;
+    void routeKeys(KeyMode mode);
+    void refreshKeys();
+    void releaseKeys();
+    void syncTicket();
+    void checkClose();
+    void keepCurrent(bool pinned);
+    void updateClip();
+    void save();
+    void endCapture();
+    void launchWeb();
+
+  public:
+    int run(string id, bool asBubble = false);
+};
+} // namespace cf

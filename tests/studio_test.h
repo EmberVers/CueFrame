@@ -1,0 +1,465 @@
+#pragma once
+#include "studio.h"
+#include "instance.h"
+#include "plugin.h"
+#include <shlwapi.h>
+#include <wtsapi32.h>
+namespace cf {
+void setTestRoot(const fs::path&);
+struct StudioProbe {
+    // Non-activating, hidden processes exercise the same admission lock and
+    // WM_COPYDATA/retirement handlers, with a separate class and data root.
+    static int instance(const fs::path& dir, const string& group, int patch, string id, bool draft) {
+        require(validToken(group) && patch > 0 && patch < 65536, "invalid test instance");
+        auto root = dir / L"instances" / wide(group);
+        setTestRoot(root / L"data");
+        auto file = root / (std::to_wstring(GetCurrentProcessId()) + L".json");
+        InstanceGate gate;
+        if (!validToken(id))
+            id.clear();
+        auto version = (2ULL << 32) | (uint64_t(patch) << 16);
+        const bool legacy = patch == 1;
+        if (!legacy && !gate.enter(id, version)) {
+            writeFile(file, R"({"state":"redirected"})");
+            return 0;
+        }
+        Studio s;
+        WNDCLASSEXW wc{sizeof(wc)};
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpfnWndProc = Studio::dispatch;
+        wc.lpszClassName = legacy ? L"CueFrame.Test.Legacy" : InstanceGate::windowClass();
+        RegisterClassExW(&wc);
+        auto h = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wc.lpszClassName, L"Test", WS_POPUP, -2500,
+                                 -2500, 1, 1, nullptr, nullptr, wc.hInstance, &s);
+        require(h != nullptr, "test instance unavailable");
+        if (draft) {
+            s.current = clipName(false);
+            writeFile(s.current, "synthetic draft");
+        }
+        if (!id.empty())
+            require(s.activate(id), "initial activation failed");
+        s.routeKeys(Studio::KeyMode::normal);
+        gate.ready(h, version);
+        if (legacy)
+            SetWindowPos(h, HWND_BOTTOM, -24000, -24000, 1, 1, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+        else
+            SetTimer(h, 5, 250, nullptr);
+        string last;
+        auto until = now() + 40 * second;
+        while (IsWindow(h) && now() < until) {
+            MSG m{};
+            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+            if (!IsWindow(h))
+                break;
+            if (draft && fs::exists(root / L"save")) {
+                s.current = keep(s.current, true);
+                draft = false;
+            }
+            string state =
+                json{{"state", "owner"},     {"version", patch},       {"ticket", s.ticket},
+                     {"draft", draft},       {"ownsShot", s.owned[0]}, {"shot", utf8(s.bindings[0].caption())},
+                     {"gain", s.config.gain}}
+                    .dump();
+            if (last != state) {
+                writeFile(file, state);
+                last = state;
+            }
+            if (fs::exists(root / L"stop"))
+                PostMessageW(h, WM_CLOSE, 0, 0);
+            Sleep(10);
+        }
+        require(!IsWindow(h), "instance did not retire");
+        return 0;
+    }
+    static void spin(std::function<bool()> ready, const char* what, int ms = 6000) {
+        auto until = now() + ms * 10000LL;
+        while (!ready()) {
+            MSG m{};
+            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+            if (now() > until)
+                throw std::runtime_error(what);
+            Sleep(5);
+        }
+    }
+    static void delay(int ms) {
+        auto t = now();
+        spin([&]() { return now() - t > ms * 10000LL; }, "pump timeout");
+    }
+    static json script(Studio& s, const wchar_t* script) {
+        json result;
+        bool got = false;
+        auto cb = Microsoft::WRL::Callback<ICoreWebView2ExecuteScriptCompletedHandler>([&](HRESULT hr, LPCWSTR str) {
+            if (SUCCEEDED(hr) && str)
+                result = json::parse(utf8(str), nullptr, false);
+            got = true;
+            return S_OK;
+        });
+        check(s.web->ExecuteScript(script, cb.Get()), "script refused");
+        spin([&]() { return got; }, "script not executed");
+        return result;
+    }
+    // Verify the actual hit area in the offscreen WebView. No desktop input is generated.
+    static void clickVideoButton(Studio& s, const wchar_t* bounds) {
+        auto point = script(s, bounds);
+        for (auto kind : {"mousePressed", "mouseReleased"}) {
+            bool got = false;
+            HRESULT status = E_PENDING;
+            auto callback = Microsoft::WRL::Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+                [&](HRESULT hr, LPCWSTR) {
+                    status = hr;
+                    got = true;
+                    return S_OK;
+                });
+            json params = {
+                {"type", kind}, {"x", point.at(0)}, {"y", point.at(1)}, {"button", "left"}, {"clickCount", 1}};
+            check(s.web->CallDevToolsProtocolMethod(L"Input.dispatchMouseEvent", wide(params.dump()).c_str(),
+                                                    callback.Get()),
+                  "offscreen pointer refused");
+            spin([&]() { return got; }, "no pointer callback");
+            check(status, "offscreen pointer failed");
+        }
+    }
+    static void snap(Studio& s, fs::path path) {
+        delay(230);
+        ComPtr<IStream> stream;
+        check(SHCreateStreamOnFileEx(path.c_str(), STGM_WRITE | STGM_CREATE | STGM_SHARE_EXCLUSIVE, 0, TRUE, nullptr,
+                                     &stream),
+              "no image stream");
+        HRESULT result = S_FALSE;
+        bool finished = false;
+        auto cb = Microsoft::WRL::Callback<ICoreWebView2CapturePreviewCompletedHandler>([&](HRESULT hr) {
+            result = hr;
+            finished = true;
+            return S_OK;
+        });
+        check(s.web->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, stream.Get(), cb.Get()),
+              "cannot preview");
+        spin([&]() { return finished; }, "no preview");
+        check(result, "webview capture error");
+    }
+    static void test(const fs::path& dir, json& doc) {
+        // Keep storage tests' deliberately empty bindings out of the UI fixture.
+        fs::remove(data() / L"shortcuts.json");
+        Studio s;
+        WNDCLASSEXW wc{sizeof(wc)};
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpfnWndProc = Studio::dispatch;
+        wc.lpszClassName = L"CueFrame.OffscreenTest";
+        wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+        RegisterClassExW(&wc);
+        // Render only our own WebView2 on a non-activating window outside the virtual desktop.
+        auto window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wc.lpszClassName, L"CueFrame QA",
+                                      WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX, desktop().left - 2400,
+                                      desktop().top - 2400, 424, 462, nullptr, nullptr, wc.hInstance, &s);
+        require(window != nullptr, "test window creation failed");
+        RECT frame{}, client{};
+        GetWindowRect(window, &frame);
+        GetClientRect(window, &client);
+        doc["frame"] = {width(frame), height(frame)};
+        doc["client"] = {width(client), height(client)};
+        require(width(client) == width(frame) && height(client) == height(frame), "system chrome detected");
+        s.ticket = token();
+        writeFile(receipt(s.ticket), R"({"state":"pending"})");
+        s.fitFrame();
+        ShowWindow(window, SW_SHOWNOACTIVATE);
+        s.launchWeb();
+        spin([&]() { return s.webReady; }, "WebView2 failed to initialize", 12000);
+        delay(200);
+        snap(s, dir / L"actual-home.png");
+        // The test registers just one short-lived shell icon. Only this
+        // non-activating WebView is hidden/restored; no global input.
+        s.installTray();
+        NOTIFYICONIDENTIFIER icon{sizeof(icon)};
+        icon.hWnd = window;
+        icon.uID = InstanceGate::trayId;
+        RECT iconRect{};
+        auto hasIcon = [&]() { return SUCCEEDED(Shell_NotifyIconGetRect(&icon, &iconRect)); };
+        spin([&] { return s.trayActive && s.trayV4 && hasIcon(); }, "shell icon missing");
+        require(s.taskbarCreated != 0, "no Explorer restart handler");
+        script(s, L"document.getElementById('minBtn').click()");
+        spin([&] { return s.tucked && !IsWindowVisible(window); }, "minimize did not hide to tray");
+        require(SendMessageW(window, InstanceGate::inspect, 0, 0) == InstanceGate::tray && hasIcon() &&
+                    !IsIconic(window),
+                "tray-only state missing");
+        // Mimic Explorer losing just our icon and broadcasting its restart.
+        NOTIFYICONDATAW removed{sizeof(removed)};
+        removed.hWnd = window;
+        removed.uID = icon.uID;
+        require(Shell_NotifyIconW(NIM_DELETE, &removed), "fixture icon was not registered");
+        SendMessageW(window, s.taskbarCreated, 0, 0);
+        SendMessageW(window, s.taskbarCreated, 0, 0);
+        require(s.trayActive && hasIcon() && !IsWindowVisible(window),
+                "shell restart lost the icon or opened the window");
+        SendMessageW(window, Studio::trayMessage, 0, MAKELPARAM(NIN_SELECT, icon.uID));
+        require(!s.tucked && IsWindowVisible(window), "icon click did not restore the launcher");
+        SendMessageW(window, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+        require(s.tucked && !IsWindowVisible(window), "system minimize did not tuck the launcher");
+        SendMessageW(window, Studio::trayMessage, 0, MAKELPARAM(NIN_KEYSELECT, icon.uID));
+        require(!s.tucked && IsWindowVisible(window), "keyboard tray activation failed");
+        s.removeTray();
+        require(!hasIcon(), "icon remained after removal");
+        doc["tray"] = "registered, hidden, shell recreation, mouse, keyboard, removed";
+        doc["typefaces"] =
+            script(s, LR"(Array.from(document.fonts).filter(f=>f.status==='loaded').map(f=>f.family+' '+f.weight))");
+        doc["gate"] = script(
+            s,
+            LR"([getComputedStyle(document.body).getPropertyValue('--signal'),document.querySelectorAll('#home [role=radio]').length,document.querySelectorAll('[role=combobox]').length])");
+        require(doc["gate"][0] == "#ff873e" && doc["gate"][1] == 7 && doc["gate"][2] == 3, "Gate controls missing");
+        require(script(s, LR"(document.querySelectorAll('#prefTabs [aria-label=快捷键]').length===1 &&
+                 document.querySelectorAll('#home [aria-label*=快捷键], #home [title*=快捷键]').length===0 &&
+                 !document.querySelector('#prefTabs [aria-label=快捷键]').getClientRects().length)") == true,
+                "shortcut settings must only appear inside preferences");
+        doc["buttons"] =
+            script(s, LR"(Array.from(document.querySelectorAll("#home button"),b=>b.textContent.trim()))");
+        script(
+            s,
+            LR"((()=>{window.waves=[];const REAL=window.Audio;window.Audio=function(url){const a=new REAL(url);a.muted=true;a.addEventListener('loadedmetadata',()=>waves.push(a.duration));return a};})())");
+        // Inject a synthetic sound source into the same native mixer and playback controls.
+        s.send({{"event", "devices"}, {"devices", json::array({json{{"name", "Sample"}, {"id", "sample"}}})}});
+        s.fixture = std::make_unique<QuietSine>();
+        delay(100);
+        script(s, L"document.getElementById('checkMic').click()");
+        require(!s.fixture, "the UI never started the test input");
+        delay(1000);
+        script(s, L"document.getElementById('checkMic').click()");
+        delay(280);
+        require(script(s, L"document.getElementById('comparison').hidden") == false, "comparison hidden");
+        snap(s, dir / L"actual-audition.png");
+        script(s, L"document.getElementById('rawPlay').click()");
+        delay(220);
+        script(s, L"document.getElementById('processedPlay').click()");
+        delay(220);
+        doc["wavSeconds"] = script(s, L"waves");
+        require(doc["wavSeconds"].size() == 2 && doc["wavSeconds"][0].get<double>() > .9 &&
+                    doc["wavSeconds"][1].get<double>() < 1.3,
+                "WAV playback metadata missing");
+        script(s, L"document.getElementById('dismissTest').click()");
+        s.fixture = std::make_unique<QuietSine>();
+        script(s, L"document.getElementById('checkMic').click()");
+        delay(240);
+        SendMessageW(window, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, 0);
+        delay(300);
+        require(script(s, L"document.getElementById('comparison').hidden") == false,
+                "a session lock did not finish the test recording");
+        doc["auditionLock"] = true;
+        script(s, L"document.getElementById('dismissTest').click()");
+        script(s, L"document.getElementById('settingsBtn').click();document.querySelector('#prefTabs "
+                  L"[aria-label=快捷键]').click()");
+        snap(s, dir / L"actual-keys.png");
+        require(script(s, LR"(document.querySelector('#prefTabs [aria-label=快捷键]').getClientRects().length===1 &&
+                    document.querySelectorAll('#keyTab .key-row').length===6)") == true,
+                "shortcut preferences not reachable");
+        script(s, LR"(document.querySelectorAll('#idleKeys button[aria-pressed]')[1].click())");
+        delay(80);
+        script(
+            s,
+            LR"(document.querySelectorAll('#idleKeys button[aria-pressed]')[1].dispatchEvent(new KeyboardEvent('keydown',
+                  {key:'F23', keyCode:134, ctrlKey:true, altKey:true, shiftKey:true, bubbles:true})))");
+        spin([&]() { return s.owned[1] && s.bindings[1].vk == VK_F23; }, "launcher key not bound");
+        delay(100);
+        script(s, LR"(document.querySelector('#idleKeys button[aria-pressed]').click())");
+        spin([&]() { return !s.owned[1]; }, "shortcut still active while editing");
+        script(
+            s,
+            LR"(document.querySelector('#idleKeys button[aria-pressed]').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape', bubbles:true})))");
+        spin([&]() { return s.owned[1]; }, "Escape did not restore the launcher key");
+        delay(100);
+        // Add a second native window on the same desktop, without sharing
+        // any actual user preferences or recording source.
+        Studio peer;
+        HWND other =
+            CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wc.lpszClassName, L"Other QA", WS_POPUP,
+                            desktop().left - 2400, desktop().top - 2400, 1, 1, nullptr, nullptr, wc.hInstance, &peer);
+        require(other != nullptr, "second key owner unavailable");
+        peer.routeKeys(Studio::KeyMode::normal);
+        require(!s.owned[1] && peer.owned[1], "launcher did not take sole ownership");
+        delay(80);
+        require(script(s, LR"(document.querySelector('#videoKey').textContent)") == "MP4",
+                "a linked panel advertised the launcher's key");
+        script(s, LR"(document.querySelector('#idleKeys button[aria-pressed]').click())");
+        spin([&]() { return !peer.owned[1]; }, "key editor did not suspend the other window");
+        script(
+            s,
+            LR"(document.querySelector('#idleKeys button[aria-pressed]').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape', bubbles:true})))");
+        spin([&]() { return peer.owned[1]; }, "the other window did not recover on Escape");
+        s.routeKeys(Studio::KeyMode::capturing);
+        require(!peer.owned[1], "capture did not suspend another launcher");
+        s.routeKeys(Studio::KeyMode::normal);
+        require(peer.owned[1], "completion did not return key ownership");
+        peer.routeKeys(Studio::KeyMode::offline);
+        require(s.owned[1], "remaining panel did not resume its key");
+        peer.ticket = token();
+        peer.routeKeys(Studio::KeyMode::normal);
+        require(!s.owned[1] && !peer.owned[1], "ambiguous launch picked one conversation");
+        peer.routeKeys(Studio::KeyMode::offline);
+        DestroyWindow(other);
+        require(s.owned[1], "single linked panel failed to recover");
+        doc["multiWindowKeys"] = "local priority, edit/capture suspension and ambiguous panels passed";
+        delay(120);
+        script(s, LR"(document.querySelectorAll('#idleKeys [aria-label=清除快捷键]')[1].click())");
+        spin([&]() { return !s.owned[1] && !s.bindings[1].vk; }, "launcher key was not cleared");
+        doc["shortcuts"] = "single settings entry, disabled while editing, restored on Escape, cleared";
+        script(s, L"document.getElementById('backBtn').click()");
+        auto movie = readJson(dir / L"sync.json").at("file").get<string>();
+        auto draft = clipName(true);
+        fs::copy_file(wide(movie), draft);
+        s.display(draft);
+        delay(1250);
+        doc["video"] = script(
+            s,
+            LR"((()=>{const v=document.querySelector("video"); return v?[v.readyState,v.videoWidth,v.videoHeight,v.duration,v.error?.message||""]:[]})())");
+        snap(s, dir / L"actual-video.png");
+        require(
+            script(
+                s,
+                LR"(!!document.querySelector('#transport [role=slider]') && !document.querySelector('#transport').hidden)") ==
+                true,
+            "preview transport is missing");
+        require(doc["video"].at(1) == 960, "MP4 video unavailable");
+        require(
+            script(
+                s,
+                LR"(document.documentElement.scrollWidth<=innerWidth && document.documentElement.scrollHeight<=innerHeight && document.getElementById("deliver").getBoundingClientRect().bottom<=innerHeight)") ==
+                true,
+            "preview actions overflow the window");
+        script(
+            s,
+            LR"(document.querySelector('video').muted=true;document.querySelector('#transport [aria-label=播放]').click())");
+        delay(355);
+        require(
+            script(s,
+                   LR"(!document.querySelector('video').paused && document.querySelector('video').currentTime>0)") ==
+                true,
+            "preview playback failed");
+        script(
+            s,
+            LR"(document.querySelector('#transport [aria-label=暂停]').click();document.querySelector('#transport [role=slider]').dispatchEvent(new KeyboardEvent('keydown',{key:'End',bubbles:true})))");
+        delay(150);
+        require(
+            script(
+                s,
+                LR"(document.querySelector('video').paused && document.querySelector('video').currentTime>11.9)") ==
+                true,
+            "preview seek failed");
+        clickVideoButton(
+            s,
+            LR"((()=>{const r=document.querySelector('#transport [aria-label=全屏]').getBoundingClientRect(); return [r.x+r.width/2,r.y+r.height/2]})())");
+        delay(420);
+        doc["fullscreen"] = script(
+            s,
+            LR"([document.body.classList.contains('watching'),innerWidth,innerHeight,document.querySelector('#notice').textContent])");
+        require(s.fullscreen && doc["fullscreen"][0] == true, "WebView2 did not enter fullscreen");
+        RECT fullBounds{};
+        GetWindowRect(window, &fullBounds);
+        require(width(fullBounds) == 1280 && height(fullBounds) == 720, "host did not enlarge");
+        require(
+            script(
+                s,
+                LR"(document.querySelector('#viewer').getBoundingClientRect().height===innerHeight && !document.querySelector('#titlebar').getClientRects().length)") ==
+                true,
+            "fullscreen controls overlap");
+        script(s, LR"(document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})))");
+        delay(350);
+        RECT restored{};
+        GetWindowRect(window, &restored);
+        require(!s.fullscreen && EqualRect(&restored, &frame), "host did not restore");
+        script(s, L"document.getElementById('pinBtn').click()");
+        delay(430);
+        doc["pinned"] = lookup(s.current).life == Life::pinned;
+        require(doc["pinned"].get<bool>(), "pinning a WebView2 clip failed");
+        script(s, L"document.getElementById('pinBtn').click()");
+        delay(350);
+        require(lookup(s.current).life == Life::expiring, "unpinning in WebView2 failed");
+        script(s, L"document.getElementById('deliver').click()");
+        delay(350);
+        auto state = readJson(receipt(s.ticket));
+        require(state.value("state", "") == "selected", "draft delivery not requested");
+        auto saved = s.current;
+        s.receive({{"action", "open"}, {"name", "replaced.png"}});
+        require(s.current == saved, "awaiting acknowledgment accepted a new selection");
+        writeFile(receipt(s.ticket), json{{"state", "delivered"}, {"name", "wrong.mp4"}}.dump());
+        s.syncTicket();
+        require(!s.draftDone, "stale acknowledgment accepted");
+        state["state"] = "delivered";
+        writeFile(receipt(s.ticket), state.dump());
+        s.syncTicket();
+        require(s.draftDone, "matching acknowledgment was not accepted");
+        doc["receipt"] = true;
+        auto shot = clipName(false);
+        fs::copy_file(dir / L"select.png", shot);
+        s.display(shot);
+        delay(300);
+        snap(s, dir / L"actual-shot.png");
+        script(s, L"document.getElementById('discardBtn').click()");
+        delay(350);
+        require(!fs::exists(shot), "PNG not discarded");
+        doc["discard"] = true;
+        auto draft2 = clipName(true);
+        fs::copy_file(wide(movie), draft2);
+        s.display(draft2);
+        delay(320);
+        script(s, L"document.getElementById('backBtn').click()");
+        delay(120);
+        require(script(s, L"document.getElementById('decision').open") == true,
+                "uncommitted video was not protected");
+        script(s,
+               L"Array.from(document.querySelectorAll('#decision button')).find(b=>b.textContent==='丢弃').click()");
+        delay(360);
+        require(!fs::exists(draft2), "video not discarded");
+        doc["dialog"] = true;
+        // Mirror the original unindexed saved item, using a synthetic MP4.
+        auto old = clips() / (L"CueFrame-20991231-235959-" + wide(token().substr(0, 8)) + L".mp4");
+        fs::copy_file(wide(movie), old);
+        require(lookup(old).life == Life::unmanaged, "history setup failed");
+        auto link = token();
+        writeFile(receipt(link), R"({"state":"pending","mode":"history"})");
+        COPYDATASTRUCT activation{InstanceGate::activate, DWORD(link.size()), link.data()};
+        require(SendMessageW(window, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&activation)) == TRUE,
+                "idle window refused another panel");
+        delay(330);
+        require(s.ticket == link && !s.draftDone && !s.waitingAck && s.current.empty(),
+                "new panel inherited the previous clip");
+        auto selectRow =
+            L"window.testRow=()=>Array.from(document.querySelectorAll('[data-name]')).find(x=>x.dataset.name=='" +
+            old.filename().wstring() + L"'); !!window.testRow()";
+        require(script(s, selectRow.c_str()) == true, "real history row unavailable");
+        script(s, L"testRow().querySelector('.history-pin').click()");
+        spin([&]() { return lookup(old).life == Life::expiring; }, "unpin from history failed");
+        delay(140);
+        require(s.current.empty(), "history action opened a preview");
+        script(s, L"testRow().querySelector('.history-pin').click()");
+        spin([&]() { return lookup(old).life == Life::pinned; }, "pin from history failed");
+        delay(140);
+        script(s, L"testRow().querySelector('.history-remove').click()");
+        spin([&]() { return s.confirming; }, "delete was not confirmed");
+        auto conflict = token();
+        writeFile(receipt(conflict), R"({"state":"pending","mode":"home"})");
+        require(!s.activate(conflict) && s.ticket == link && fs::exists(old), "delete intercepted by another panel");
+        script(s, L"document.querySelector('#deleteDialog button[autofocus]').click()");
+        spin([&]() { return !s.confirming; }, "delete confirmation did not close");
+        require(fs::exists(old) && s.current.empty(), "cancel deleted a recording");
+        script(s, L"testRow().querySelector('.history-open').click()");
+        spin([&]() { return s.current == old; }, "main row no longer previews");
+        delay(400);
+        script(s, L"document.getElementById('backBtn').click()");
+        delay(250);
+        require(script(s, L"!document.getElementById('history').hidden") == true, "back missed the list");
+        script(s, L"testRow().querySelector('.history-remove').click();Array.from(document.querySelectorAll('#"
+                  L"deleteDialog button')).find(b=>b.textContent==='永久删除').click()");
+        spin([&]() { return !fs::exists(old); }, "history delete did not release MP4");
+        delay(160);
+        require(script(s, L"!testRow()") == true && s.current.empty() && fs::exists(saved),
+                "history stale or unrelated clip removed");
+        doc["history"] = "pin, unpin, cancel, preview, back and removal from WebView2 passed";
+        doc["activation"] = "new panel isolated; confirmation protected";
+        s.shutdown();
+        DestroyWindow(window);
+    }
+};
+} // namespace cf

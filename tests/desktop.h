@@ -1,0 +1,480 @@
+#pragma once
+#include "studio.h"
+#include "gate_tokens.h"
+#include "instance.h"
+#include "fixtures.h"
+#include "timeline.h"
+namespace cf {
+// No user desktop. This test creates an isolated Win32 desktop before any COM
+// or UI objects. No mouse/keyboard injection and no real audio endpoints.
+struct Harness {
+    static void smoke(const fs::path& dir, json& doc) {
+        bool called = false;
+        Result r;
+        HWND sample = CreateWindowExW(0, L"STATIC", L"CueFrame test", WS_POPUP | WS_VISIBLE, 100, 100, 900, 560,
+                                      nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (!sample)
+            throw std::runtime_error("Cannot create fixture window");
+        HDC screen = GetDC(sample);
+        RECT demo{0, 0, 900, 560};
+        auto sampleBrush = CreateSolidBrush(RGB(25, 40, 84));
+        FillRect(screen, &demo, sampleBrush);
+        DeleteObject(sampleBrush);
+        ReleaseDC(sample, screen);
+        Settings c;
+        c.mic = c.system = false;
+        c.fps = 15;
+        c.follow = true;
+        c.maxEdge = 1280;
+        // Use the real Studio window procedure on this isolated test desktop.
+        Studio owner;
+        owner.webReady = true;
+        WNDCLASSEXW wc{sizeof(wc)};
+        wc.lpfnWndProc = Studio::dispatch;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpszClassName = L"CueFrame.Test.Restore";
+        RegisterClassExW(&wc);
+        auto host = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"Wake fixture", WS_POPUP, -27000, -27000,
+                                    424, 462, nullptr, nullptr, wc.hInstance, &owner);
+        require(host != nullptr, "cannot create the test launcher");
+        auto open = [&](bool bubble = false) {
+            COPYDATASTRUCT data{bubble ? InstanceGate::activateBubble : InstanceGate::activate, 0, nullptr};
+            return SendMessageW(host, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&data)) == TRUE;
+        };
+        auto state = [&]() { return SendMessageW(host, InstanceGate::inspect, 0, 0); };
+        require(open() && IsWindowVisible(host) && MonitorFromWindow(host, MONITOR_DEFAULTTONULL),
+                "offscreen launcher not recovered");
+        require(open(true) && owner.compact && state() == InstanceGate::bubble, "could not open bubble");
+        require(open() && !owner.compact && state() == InstanceGate::window, "could not expand launcher");
+        ShowWindow(host, SW_MINIMIZE);
+        require(open() && !IsIconic(host), "minimized launcher not restored");
+        ShowWindow(host, SW_HIDE);
+        owner.overlay = owner.makeOverlay();
+        owner.overlay->sheet.resize(width(desktop()), height(desktop()));
+        owner.overlay->begin(true, c, [&](Result result) { owner.result = std::move(result); });
+        require(state() == InstanceGate::selecting && open(true) && owner.result.has_value(),
+                "unconfirmed picker stuck");
+        owner.endCapture();
+        require(IsWindowVisible(host) && owner.compact && state() == InstanceGate::bubble,
+                "return from picker did not restore bubble");
+        require(open(), "could not reopen from the bubble");
+        ShowWindow(host, SW_HIDE);
+        auto click = [](Overlay& picker, Overlay::Cmd cmd) {
+            auto it = std::find_if(picker.items.begin(), picker.items.end(), [&](auto& v) { return v.id == cmd; });
+            require(it != picker.items.end(), "missing toolbar action");
+            auto bounds = it->box;
+            POINT p{(bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2};
+            int id = picker.hit(p);
+            require(id >= 0 && picker.items[id].id == cmd, "toolbar hit mismatch");
+            SendMessageW(picker.bar, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(p.x, p.y));
+            SendMessageW(picker.bar, WM_LBUTTONUP, 0, MAKELPARAM(p.x, p.y));
+        };
+        auto select = [](Overlay& picker, POINT from, POINT to) {
+            require(picker.selecting(), "picker was not waiting for a selection");
+            auto point = [&](POINT p) {
+                require(ScreenToClient(picker.rootWnd, &p), "bad picker coordinates");
+                return MAKELPARAM(p.x, p.y);
+            };
+            SendMessageW(picker.rootWnd, WM_LBUTTONDOWN, MK_LBUTTON, point(from));
+            SendMessageW(picker.rootWnd, WM_MOUSEMOVE, MK_LBUTTON, point(to));
+            SendMessageW(picker.rootWnd, WM_LBUTTONUP, 0, point(to));
+            require(picker.ready() && GetCapture() != picker.rootWnd, "release did not confirm the selection");
+        };
+        // Text can disappear independently of the button and its hit box.
+        auto checkNumbers = [](Overlay& picker) {
+            GdiFlush();
+            for (const auto& item : picker.items) {
+                const int fps = Overlay::frameRate(item.id);
+                if (item.id != Overlay::Cmd::level && !fps)
+                    continue;
+                auto r = item.box;
+                if (!fps) {
+                    if (picker.ready())
+                        r.bottom = r.top + picker.u(20);
+                    else {
+                        r.left += picker.u(20);
+                        r.right = r.left + picker.u(55);
+                    }
+                }
+                int lit = 0;
+                for (int y = r.top; y < r.bottom; y++)
+                    for (int x = r.left; x < r.right; x++)
+                        if (((picker.strip.pixels[y * picker.strip.w + x] >> 16) & 255) > 125)
+                            lit++;
+                require(lit >= 5, fps ? "missing frame rate text" : "missing size or timer text");
+            }
+        };
+        auto visibleReady = [&](Overlay& picker) {
+            auto veil = picker.shade.handle();
+            BYTE alpha{};
+            DWORD flags{};
+            RECT bounds{};
+            require(veil && IsWindowVisible(veil) && GetWindowRect(veil, &bounds) &&
+                        EqualRect(&bounds, &picker.world),
+                    "backdrop does not cover the desktop");
+            require(GetLayeredWindowAttributes(veil, nullptr, &alpha, &flags) && flags == LWA_ALPHA &&
+                        alpha == SelectionShade::opacity,
+                    "incorrect selection tint");
+            require(GetWindowLongPtrW(veil, GWL_EXSTYLE) & WS_EX_TRANSPARENT, "backdrop swallowed mouse input");
+            require((GetWindowLongPtrW(picker.rootWnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) &&
+                        (GetWindowLongPtrW(picker.bar, GWL_EXSTYLE) & WS_EX_TOOLWINDOW),
+                    "picker added taskbar entry");
+            DWORD mask = 0;
+            for (HWND window : {picker.rootWnd, picker.bar, picker.tip, veil}) {
+                if (!window)
+                    continue;
+                require(GetWindowDisplayAffinity(window, &mask) && mask == WDA_NONE, "control hidden from remote");
+                if (window != picker.tip)
+                    require(IsWindowVisible(window), "missing selection control");
+            }
+            RECT b{};
+            GetWindowRect(picker.rootWnd, &b);
+            require(EqualRect(&b, &picker.choice), "selected window size mismatch");
+            GetWindowRect(picker.bar, &b);
+            require(EqualRect(&b, &picker.barRect), "toolbar size mismatch");
+            auto work = workArea(picker.choice);
+            require(b.left >= work.left && b.right <= work.right && b.top >= work.top && b.bottom <= work.bottom,
+                    "toolbar off screen");
+            auto& data = picker.layer;
+            require((data.pixels[2 * data.w + 2] & 0xffffff) == (gate::signal & 0xffffff),
+                    "selection handle missing");
+            // Confirm the application actually blitted the handle into its own
+            // window. The off-screen surface could be correct while WM_PAINT isn't.
+            UpdateWindow(picker.rootWnd);
+            auto dc = GetDC(picker.rootWnd);
+            auto actual = GetPixel(dc, 2, 2);
+            ReleaseDC(picker.rootWnd, dc);
+            constexpr auto signal = RGB((gate::signal >> 16) & 255, (gate::signal >> 8) & 255, gate::signal & 255);
+            require(actual == signal, "WM_PAINT missed the handle");
+            if (picker.noticeUntil <= now()) {
+                checkNumbers(picker);
+                auto cmd = picker.wantVideo ? Overlay::Cmd::record : Overlay::Cmd::png;
+                auto button = std::find_if(picker.items.begin(), picker.items.end(),
+                                           [&](auto& item) { return item.id == cmd; });
+                require(button != picker.items.end(), "primary action missing");
+                UpdateWindow(picker.bar);
+                dc = GetDC(picker.bar);
+                actual = GetPixel(dc, button->box.left + picker.u(5), button->box.top + picker.u(6));
+                ReleaseDC(picker.bar, dc);
+                require(actual == signal, "WM_PAINT missed the primary button");
+            }
+        };
+        // A tray shortcut starts the picker without raising the main window.
+        // Compose a before/after reference strictly from our synthetic backing
+        // image and the picker surfaces. No desktop DC is read here.
+        {
+            owner.tucked = true;
+            owner.overlay = owner.makeOverlay();
+            auto& picker = *owner.overlay;
+            Surface sampleFrame(1100, 620);
+            fixture(sampleFrame, 45, 30, false);
+            picker.sheet.resize(width(desktop()), height(desktop()));
+            RECT world = desktop();
+            BitBlt(picker.sheet.dc, -world.left, -world.top, sampleFrame.w, sampleFrame.h, sampleFrame.dc, 0, 0,
+                   SRCCOPY);
+            picker.begin(true, c, [&](Result result) { owner.result = std::move(result); });
+            picker.type.wait();
+            select(picker, {61, 264}, {1038, 376});
+            visibleReady(picker);
+            BYTE opacity{};
+            DWORD flags{};
+            auto veil = picker.shade.handle();
+            GetLayeredWindowAttributes(veil, nullptr, &opacity, &flags);
+            LOGBRUSH brush{};
+            require(GetObjectW(reinterpret_cast<HBRUSH>(GetClassLongPtrW(veil, GCLP_HBRBACKGROUND)), sizeof(brush),
+                               &brush) != 0,
+                    "no shade brush");
+            Surface matte(1, 1), preview;
+            SetPixelV(matte.dc, 0, 0, brush.lbColor);
+            for (bool dim : {false, true}) {
+                preview.copy(sampleFrame);
+                if (dim)
+                    require(AlphaBlend(preview.dc, 0, 0, preview.w, preview.h, matte.dc, 0, 0, 1, 1,
+                                       {AC_SRC_OVER, 0, opacity, 0}),
+                            "missing shade preview");
+                auto& a = picker.choice;
+                auto& b = picker.barRect;
+                BitBlt(preview.dc, a.left, a.top, width(a), height(a), picker.layer.dc, 0, 0, SRCCOPY);
+                auto clip = CreateRectRgn(0, 0, 0, 0);
+                GetWindowRgn(picker.bar, clip);
+                OffsetRgn(clip, b.left, b.top);
+                SelectClipRgn(preview.dc, clip);
+                DeleteObject(clip);
+                BitBlt(preview.dc, b.left, b.top, width(b), height(b), picker.strip.dc, 0, 0, SRCCOPY);
+                SelectClipRgn(preview.dc, nullptr);
+                preview.png(dir / (dim ? L"outside-dimmed.png" : L"outside-original.png"));
+            }
+            SendMessageW(picker.rootWnd, WM_KEYDOWN, VK_ESCAPE, 0);
+            require(!picker.shade.handle() && owner.result && owner.result->path.empty(),
+                    "Esc left a backdrop or a capture");
+            owner.endCapture();
+            require(state() == InstanceGate::tray && !IsWindowVisible(host),
+                    "cancelled shortcut unexpectedly showed the launcher");
+            require(open(true) && owner.compact && !owner.tucked, "bubble not recovered from tray");
+            require(open() && !owner.compact, "could not expand after tray");
+            ShowWindow(host, SW_HIDE);
+            doc["trayCancel"] = true;
+        }
+        // Export an odd-sized synthetic crop through the real canvas, tool
+        // hit testing and PNG writer. Neither the handles nor the bar belong in it.
+        {
+            Result image;
+            auto imagePicker = owner.makeOverlay();
+            auto& shot = *imagePicker;
+            shot.sheet.resize(width(desktop()), height(desktop()));
+            std::fill_n(shot.sheet.pixels, size_t(shot.sheet.w) * shot.sheet.h, 0xff192854);
+            shot.begin(false, c, [&](Result result) { image = std::move(result); });
+            select(shot, {100, 100}, {468, 314});
+            visibleReady(shot);
+            click(shot, Overlay::Cmd::pen);
+            SendMessageW(shot.rootWnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(56, 90));
+            SendMessageW(shot.rootWnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(185, 90));
+            SendMessageW(shot.rootWnd, WM_LBUTTONUP, 0, MAKELPARAM(288, 90));
+            require(shot.scene.ink.strokes.size() == 1, "the pen did not draw");
+            click(shot, Overlay::Cmd::png);
+            require(image.error.empty() && !image.path.empty() && image.detail["w"] == 369 &&
+                        image.detail["h"] == 215,
+                    "screenshot export failed");
+            fs::copy_file(image.path, dir / L"annotated.png", fs::copy_options::overwrite_existing);
+            fs::remove(image.path);
+            require(!shot.shade.handle(), "screenshot left the desktop dimmed");
+            doc["annotated"] = true;
+        }
+        // A confirmed screenshot has a frozen image. Only the user's explicit
+        // discard choice may release it; then honour the requested bubble mode.
+        owner.overlay = owner.makeOverlay();
+        owner.overlay->sheet.resize(width(desktop()), height(desktop()));
+        owner.overlay->begin(false, c, [&](Result result) { owner.result = std::move(result); });
+        select(*owner.overlay, {468, 314}, {100, 100});
+        visibleReady(*owner.overlay);
+        owner.overlay->strip.png(dir / L"ready-shot.png");
+        click(*owner.overlay, Overlay::Cmd::reselect);
+        require(owner.overlay->selecting() && !IsWindowVisible(owner.overlay->bar) && !owner.overlay->shade.handle(),
+                "reselect did not return to picker");
+        select(*owner.overlay, {468, 314}, {100, 100});
+        visibleReady(*owner.overlay);
+        auto canvas = owner.overlay->rootWnd;
+        SendMessageW(canvas, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(368, 214));
+        SendMessageW(canvas, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(429, 239));
+        SendMessageW(canvas, WM_LBUTTONUP, 0, MAKELPARAM(429, 239));
+        click(*owner.overlay, Overlay::Cmd::point);
+        SendMessageW(canvas, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(50, 50));
+        SendMessageW(canvas, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(70, 80));
+        SendMessageW(canvas, WM_LBUTTONUP, 0, MAKELPARAM(50, 50));
+        require(owner.overlay->choice.left == 120 && owner.overlay->choice.top == 130,
+                "moving the ready selection failed");
+        visibleReady(*owner.overlay);
+        require(owner.overlay->scene.still->w == 430 && owner.overlay->scene.still->h == 240,
+                "screenshot resizing failed");
+        doc["shotInRelay"] = true;
+        doc["shadeAlpha"] = SelectionShade::opacity;
+        require(open(true) && owner.overlay->parked() && !owner.result, "confirmed screenshot was auto-discarded");
+        SendMessageW(host, WM_CLOSE, 0, 0);
+        require(!owner.result && owner.overlay->parked(), "window close discarded parked work");
+        owner.receive({{"action", "selectionChoice"}, {"discard", true}});
+        require(owner.result && owner.result->path.empty(), "discard unexpectedly generated media");
+        owner.endCapture();
+        require(state() == InstanceGate::bubble && owner.compact && IsWindowVisible(host),
+                "discard did not return to bubble");
+        doc["selectionDiscardRestoresBubble"] = true;
+        require(open(), "could not expand the recovered bubble");
+        ShowWindow(host, SW_HIDE);
+        owner.overlay = owner.makeOverlay();
+        Overlay& o = *owner.overlay;
+        o.sheet.resize(width(desktop()), height(desktop()));
+        o.begin(true, c, [&](Result result) {
+            r = std::move(result);
+            called = true;
+        });
+        if (called)
+            throw std::runtime_error("overlay failed: " + r.error);
+        // The fixture is owned by the test itself, so it was correctly skipped by the PID filter.
+        RECT shown = {100, 100, 1000, 660};
+        o.windows.insert(o.windows.begin(), {sample, shown});
+        o.choose({300, 300});
+        doc["snapped"] = o.target == sample;
+        if (o.target != sample)
+            throw std::runtime_error("snap failed");
+        o.drag = true;
+        o.origin = {430, 390};
+        o.choose({270, 210});
+        o.drag = false;
+        if (width(o.choice) != 161 || height(o.choice) != 181 || o.target)
+            throw std::runtime_error("reverse drag failed");
+        o.choose({300, 300});
+        // Use a deterministic test image even on hosts where an inactive desktop is black.
+        {
+            Gdiplus::Graphics g(o.sheet.dc);
+            g.Clear(0xff333844);
+            Gdiplus::SolidBrush dark(0xff192854);
+            g.FillRectangle(&dark, 100, 100, 900, 560);
+            label(g, L"窗口选区预览", 150, 135, 240, 50, 26);
+        }
+        o.type.wait();
+        doc["typefaces"] = o.type.loaded();
+        o.mouse = {770, 410};
+        o.drawSelection();
+        Surface cut;
+        cut.crop(o.selection, rect(0, 0, 1100, 760));
+        cut.png(dir / L"select.png");
+        select(o, {650, 340}, {282, 126});
+        require(!o.target && width(o.choice) == 369 && height(o.choice) == 215, "fixed video selection failed");
+        visibleReady(o);
+        click(o, Overlay::Cmd::fps60);
+        click(o, Overlay::Cmd::reselect);
+        require(o.selecting(), "reselect from video did not return to the picker");
+        select(o, {300, 300}, {300, 300});
+        require(o.target == sample && o.scene.window == sample && o.config.fps == 60,
+                "click selection lost the target or fps");
+        // The test window disappears before the first frame. A failed start
+        // must give the user a visible, operable original selection, including ink.
+        require(!o.config.mic && !o.config.system, "unexpected audio device request");
+        click(o, Overlay::Cmd::box);
+        SendMessageW(o.rootWnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(60, 65));
+        SendMessageW(o.rootWnd, WM_LBUTTONUP, 0, MAKELPARAM(132, 160));
+        ShowWindow(sample, SW_HIDE);
+        click(o, Overlay::Cmd::record);
+        auto deadline = now() + 6 * second;
+        while (o.recorder && now() < deadline) {
+            MSG msg{};
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
+                DispatchMessageW(&msg);
+            Sleep(2);
+        }
+        require(!called && !o.recorder && o.ready() && !o.notice.empty() && o.scene.ink.strokes.size() == 1 &&
+                    o.config.fps == 60 && EqualRect(&o.choice, &shown),
+                "failed start lost the selection, options or ink");
+        visibleReady(o);
+        click(o, Overlay::Cmd::undo);
+        require(o.scene.ink.strokes.size() == 1, "notice dismissal leaked a click");
+        click(o, Overlay::Cmd::undo);
+        require(o.scene.ink.strokes.empty(), "restored toolbar not operable");
+        doc["startFailureRecovered"] = true;
+        ShowWindow(sample, SW_SHOWNOACTIVATE);
+        if (called)
+            throw std::runtime_error("overlay confirm failed: " + r.error);
+        DWORD mask = 0;
+        require(GetWindowDisplayAffinity(o.rootWnd, &mask) && mask == WDA_NONE, "ready canvas hidden from remote");
+        require(GetWindowDisplayAffinity(o.bar, &mask) && mask == WDA_NONE, "ready toolbar hidden from remote");
+        require(!(GetWindowLongPtrW(o.rootWnd, GWL_EXSTYLE) & WS_EX_LAYERED), "ready canvas is not opaque");
+        doc["readyInRelay"] = true;
+        if (!o.disabled(Overlay::Cmd::undo) || !o.disabled(Overlay::Cmd::erase))
+            throw std::runtime_error("Empty canvas should disable undo and erase");
+        visibleReady(o);
+        require(o.handleAt({0, 0}) == 5 && o.handleAt({899, 559}) == 10, "drag handles missing");
+        for (auto cmd : {Overlay::Cmd::fps30, Overlay::Cmd::fps15, Overlay::Cmd::fps60, Overlay::Cmd::fps45}) {
+            click(o, cmd);
+            require(o.config.fps == Overlay::frameRate(cmd), "frame-rate button did not apply");
+        }
+        click(o, Overlay::Cmd::microphone);
+        click(o, Overlay::Cmd::systemSound);
+        require(o.config.mic && o.config.system, "recording options did not toggle");
+        checkNumbers(o);
+        o.strip.png(dir / L"ready.png");
+        o.layer.png(dir / L"ready-canvas.png");
+        click(o, Overlay::Cmd::systemSound);
+        click(o, Overlay::Cmd::microphone);
+        require(!o.config.mic && !o.config.system && c.fps == 15, "test must never open a real audio device");
+        doc["oneTakeFps"] = o.config.fps;
+        require(state() == InstanceGate::selectionReady, "missing ready selection");
+        o.action(Overlay::Cmd::box);
+        o.scene.ink.begin({60, 75}, 0xff8235);
+        o.scene.ink.move({190, 156});
+        o.scene.ink.end(now());
+        auto* still = o.scene.still.get();
+        require(open(true) && o.parked() && state() == InstanceGate::reviewing && IsWindowVisible(host) &&
+                    !IsWindowVisible(o.rootWnd) && !IsWindowVisible(o.bar) && !o.shade.handle(),
+                "confirmed selection blocked the launcher");
+        require(!owner.activate(token()), "another conversation took a parked selection");
+        require(open() && o.parked() && o.scene.ink.strokes.size() == 1, "repeat launch lost selection");
+        owner.receive({{"action", "selectionChoice"}, {"discard", false}});
+        require(!o.parked() && !IsWindowVisible(host) && IsWindowVisible(o.rootWnd) && IsWindowVisible(o.bar) &&
+                    o.scene.still.get() == still && o.scene.ink.strokes.size() == 1,
+                "resume lost the image or ink");
+        visibleReady(o);
+        o.action(Overlay::Cmd::undo);
+        doc["launcherRestored"] = true;
+        o.action(Overlay::Cmd::freeze);
+        DestroyWindow(sample);
+        sample = nullptr;
+        click(o, Overlay::Cmd::record);
+        require(!o.shade.handle(), "backdrop not removed before recording");
+        require(o.config.fps == 45 && !o.config.system && !o.config.mic, "pre-flight choices lost");
+        auto started = now();
+        int step = 0;
+        while (!called && now() - started < second * 8) {
+            MSG msg{};
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if (called)
+                break;
+            if (o.recorder && o.recorder->meter.ready) {
+                auto elapsed = now() - started;
+                if (step == 0) {
+                    require(GetWindowDisplayAffinity(o.rootWnd, &mask) && mask == WDA_NONE,
+                            "live overlay hidden from remote");
+                    require(GetWindowDisplayAffinity(o.bar, &mask) && mask == WDA_NONE,
+                            "live toolbar hidden from remote");
+                    require(GetWindowLongPtrW(o.rootWnd, GWL_EXSTYLE) & WS_EX_LAYERED, "live overlay is not layered");
+                    doc["layered"] = true;
+                    auto recorder = o.recorder.get();
+                    ShowWindow(o.bar, SW_HIDE);
+                    require(open(true) && state() == InstanceGate::recording && !IsWindowVisible(host) &&
+                                IsWindowVisible(o.bar) && o.recorder.get() == recorder,
+                            "wake interrupted recording");
+                    o.action(Overlay::Cmd::box);
+                    checkNumbers(o);
+                    o.strip.png(dir / L"recording.png");
+                    SendMessageW(o.rootWnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(140, 150));
+                    SendMessageW(o.rootWnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(460, 280));
+                    SendMessageW(o.rootWnd, WM_LBUTTONUP, 0, MAKELPARAM(460, 280));
+                    step++;
+                } else if (step == 1 && elapsed > second / 2) {
+                    if (o.disabled(Overlay::Cmd::undo) || o.disabled(Overlay::Cmd::erase))
+                        throw std::runtime_error("Drawing did not enable editing");
+                    o.action(Overlay::Cmd::pause);
+                    require(open() && state() == InstanceGate::paused && o.scene.paused && !IsWindowVisible(host),
+                            "wake resumed paused video");
+                    doc["recordingRestored"] = true;
+                    o.action(Overlay::Cmd::erase);
+                    o.action(Overlay::Cmd::freeze);
+                    if (!o.scene.paused || !o.scene.still || o.scene.ink.strokes.size() != 1)
+                        throw std::runtime_error("paused ink was changed");
+                    step++;
+                } else if (step == 2 && elapsed > second * 3 / 4) {
+                    o.action(Overlay::Cmd::pause);
+                    require(!o.scene.paused, "manual unpause failed");
+                    o.pauseForLock();
+                    o.pauseForLock();
+                    require(o.scene.paused, "a repeated lock event resumed the recording");
+                    doc["lockPause"] = true;
+                    step++;
+                } else if (step == 3 && elapsed > second * 9 / 10) {
+                    require(o.scene.paused, "capture resumed without user action");
+                    o.action(Overlay::Cmd::pause);
+                    require(!o.scene.paused, "could not manually resume after lock");
+                    step++;
+                } else if (step == 4 && elapsed > second * 13 / 10) {
+                    o.action(Overlay::Cmd::stop);
+                    step++;
+                }
+            }
+            Sleep(4);
+        }
+        require(step == 5, "not all recording controls were exercised");
+        if (!called || !r.error.empty() || r.path.empty())
+            throw std::runtime_error("overlay handoff failed: " + r.error);
+        doc["capture"] = r.detail;
+        doc["handedOff"] = true;
+        auto saved = dir / (wide(token()) + L".mp4");
+        fs::copy_file(r.path, saved);
+        fs::remove(r.path);
+        doc["capture"]["file"] = utf8(saved.native());
+        owner.overlay.reset();
+        owner.routeKeys(Studio::KeyMode::offline);
+        DestroyWindow(host);
+    }
+};
+} // namespace cf

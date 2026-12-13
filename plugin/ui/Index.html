@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob: https://clips.cueframe.invalid https://drafts.cueframe.invalid; media-src data: blob: https://clips.cueframe.invalid https://drafts.cueframe.invalid; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>随讲 · CueFrame</title>
+<link rel="stylesheet" href="gate.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="gate">
+<svg class="definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="cf-mark" viewBox="0 0 28 28">
+    <path d="M9 3H3v7m0 8v7h6m10 0h6v-7m0-8V3h-6"/>
+    <path class="pulse" d="M8 13v3m4-8v12m4-10v8m4-6v3"/>
+  </symbol>
+  <symbol id="cf-restore" viewBox="0 0 16 16"><path d="M1.5 5.5h4v-4m5 0v4h4m0 5h-4v4m-5 0v-4h-4"/></symbol>
+  <symbol id="cf-shot" viewBox="0 0 16 16"><path d="M5 2H2v3m0 6v3h3m6 0h3v-3m0-6V2h-3M4 10l3-4 2 3 1-1 2 2"/><circle cx="10.5" cy="5" r=".7"/></symbol>
+  <symbol id="cf-pin" viewBox="0 0 16 16"><path d="m8.5 1.5 6 6-2.3.8-2.7 3 .1 2.2-7-7 2.3.1 2.9-2.8zM6 10l-4.5 4.5"/></symbol>
+  <symbol id="cf-record" viewBox="0 0 16 16"><rect x="1.5" y="3" width="9" height="10" rx="1.6"/><path d="m10.5 6.5 4-2.4v7.8l-4-2.4z"/></symbol>
+  <symbol id="cf-speaker" viewBox="0 0 16 16"><path d="M7.5 2 4 5.5H1.5v5H4L7.5 14zM10 5.5q2.5 2.5 0 5M12 3.5Q17 8 12 12.5"/></symbol>
+  <symbol id="cf-mute" viewBox="0 0 16 16"><path d="M7.5 2 4 5.5H1.5v5H4L7.5 14zM10.5 6l4 4m-4 0 4-4"/></symbol>
+</svg>
+<div id="bubble" hidden><div id="drag" aria-label="拖动随讲"></div></div>
+<main id="studio">
+  <header id="titlebar">
+    <span id="backBtn"></span>
+    <svg class="logo" aria-hidden="true"><use href="#cf-mark"/></svg>
+    <h1>随讲</h1><span class="brand">CueFrame</span><span id="session" hidden></span>
+    <div class="spacer"></div>
+    <span id="historyBtn"></span><span id="settingsBtn"></span><span id="compactBtn"></span>
+    <i class="divider native"></i><span id="minBtn"></span><span id="exitBtn"></span>
+  </header>
+  <div id="notice" role="alert" hidden></div>
+  <section id="home">
+    <div class="targets dot-field">
+      <button class="main-action" data-act="video" aria-label="录屏讲解">
+        <svg class="art" viewBox="0 0 116 60" aria-hidden="true">
+          <path class="frame" d="M27 18V9h13m36 0h13v9m0 24v9H76m-36 0H27v-9"/>
+          <path class="trace" d="M11 30h8m78 0h8M23 28v4m4-6v8m4-11v14m4-17v20m4-17v14m4-10v6m4-11v16m4-24v32m4-26v20m4-14v8m4-12v16m4-21v26m4-19v12m4-8v4m4-6v8m4-11v14m4-11v8m4-6v4"/>
+          <circle class="record-light" cx="89" cy="9" r="4"/>
+        </svg>
+        <strong>录屏讲解</strong><span id="videoKey">MP4</span>
+      </button>
+      <button class="main-action" data-act="shot" aria-label="截图标注">
+        <svg class="art" viewBox="0 0 116 60" aria-hidden="true">
+          <path class="frame" d="M27 18V9h13m36 0h13v9m0 24v9H76m-36 0H27v-9"/>
+          <path class="landscape" d="M35 42l14-18 12 13 9-9 11 14Z"/>
+          <path class="ridge" d="m35 42 14-18 12 13 9-9 11 14Z"/>
+          <circle class="sun" cx="65" cy="20" r="4"/>
+          <path class="crosshair" d="M89 42v16m-8-7h16"/>
+        </svg>
+        <strong>截图标注</strong><span id="shotKey">PNG</span>
+      </button>
+    </div>
+    <div id="soundBox" class="properties">
+      <h2 class="section-title" data-icon="wave">声音</h2>
+      <div class="setting" id="micRow">
+        <label for="mic">麦克风</label><div class="value channel"><small id="micInfo"></small><span id="checkMic"></span><span id="mic"></span></div>
+      </div>
+      <div id="testing" hidden>
+        <div class="meters">
+          <label>原声<meter id="inputMeter" min="0" max="1"></meter></label>
+          <label>输出<meter id="outputMeter" min="0" max="1"></meter></label>
+          <output id="testTime"></output>
+        </div>
+        <div id="comparison" hidden>
+          <div class="ab"><span id="rawPlay"></span><span id="processedPlay"></span></div>
+          <div class="sample-meta"><span id="diagnosis"></span><span id="applyGain"></span><div class="spacer"></div><span id="dismissTest"></span></div>
+        </div>
+      </div>
+      <div class="setting" id="systemRow"><label for="system">系统声音</label><div class="value channel"><small id="systemInfo"></small><span id="system"></span></div></div>
+    </div>
+    <div id="picture" class="properties">
+      <h2 class="section-title" data-icon="inspect">画面</h2>
+      <div class="setting"><div>帧率 <small>FPS</small></div><div class="value" id="fpsSlot"></div></div>
+      <div class="setting"><div>画质</div><div class="value" id="qualitySlot"></div></div>
+    </div>
+  </section>
+  <section id="prefs" hidden>
+    <div id="prefTabs"></div>
+    <div id="audioTab" class="pane">
+      <div class="properties">
+        <h2 class="section-title" data-icon="wave">麦克风<div class="spacer"></div><span id="refresh"></span></h2>
+        <div class="setting"><div>输入设备</div><div id="deviceSlot" class="value"></div></div>
+        <div class="setting"><div>增益</div><div id="gainSlot" class="value"></div></div>
+        <div class="setting"><label for="enhance">人声增强</label><div class="value"><span id="enhance"></span></div></div>
+        <div class="inset"><span id="permission" hidden></span></div>
+      </div>
+      <div class="properties">
+        <h2 class="section-title" data-icon="slider">系统声音</h2>
+        <div class="setting"><div>音量</div><div id="systemVolumeSlot" class="value"></div></div>
+      </div>
+    </div>
+    <div id="videoTab" class="pane" hidden>
+      <div class="properties">
+        <h2 class="section-title" data-icon="inspect">采集</h2>
+        <div class="setting"><div>最长边</div><div id="maxEdgeSlot" class="value"></div></div>
+        <div class="setting"><label for="follow">跟随选中窗口</label><div class="value"><span id="follow"></span></div></div>
+        <div class="setting"><div>录入内容</div><div class="value" id="cursorSlot"></div></div>
+      </div>
+      <div class="properties">
+        <h2 class="section-title" data-icon="folder">本地素材</h2>
+        <div class="setting"><div>自动清理</div><div id="daysSlot" class="value"></div></div>
+      </div>
+    </div>
+    <div id="keyTab" class="pane" hidden>
+      <div class="properties"><h2 class="section-title" data-icon="shortcuts"><span id="keyScope">随讲运行时</span></h2><div id="idleKeys"></div></div>
+      <div class="properties"><h2 class="section-title" data-icon="timeline">录制中</h2><div id="activeKeys"></div></div>
+    </div>
+  </section>
+  <section id="history" hidden>
+    <div class="history-head"><h2 class="section-title" data-icon="library">本地素材 <small id="count"></small></h2><span id="allFiles"></span></div>
+    <div id="recent"></div>
+  </section>
+  <section id="preview" hidden>
+    <div id="previewTools"></div>
+    <div id="viewer" class="dot-field"><div id="media"></div><div id="transport" hidden></div></div>
+    <div class="file"><div><h2 id="fileLabel">已保存</h2><small id="fileInfo"></small></div><span id="reveal"></span></div>
+    <div id="reviewNote" hidden></div>
+    <div class="send"><span id="deliver"></span></div>
+  </section>
+  <section id="pending" hidden>
+    <div class="ticket dot-field"><svg class="logo" aria-hidden="true"><use href="#cf-mark"/></svg><h2 id="pendingTitle">在本机录制</h2><p id="pendingBody"></p></div>
+    <div class="pending-actions"><span id="retryDraft" hidden></span><span id="abandon"></span></div>
+  </section>
+</main>
+<script src="gate.js"></script>
+<script src="view.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
+

@@ -1,0 +1,10 @@
+{
+  "id": "b88d6db7ed3e12d14eb645a1d089579e2d4a78323b8c2057e77e1ca71c33ef2e",
+  "output": {
+    "gate.js": "6b6a7fc06903d75961df73824d1b87b303bd04bbf84febdd7d64bada63767de5",
+    "gate.css": "9a51549946d5ccec6161cd429944a83d197a06308b4ef4a9d7186603b14ad1f3",
+    "icon.svg": "524ebc00b4d59cd04d97f8a3c520572f472c8e4a9d74d89bb128233e78c014cf",
+    "cueframe.ico": "787f3560feff799d1769dacfc5a47a70178753af5182064878d38e1399c106bd",
+    "gate_tokens.h": "6da6b97bf1888e805038566beb54a4fdd64f6b0c5f7a5bd1750498e2aa88b0ff"
+  }
+}

@@ -1,0 +1,28 @@
+#include <windows.h>
+#include "version.h"
+// Generated together with the panel icon by tools/sync-gate.mjs.
+101 ICON "cueframe.ico"
+1 VERSIONINFO
+FILEVERSION CUEFRAME_PARTS
+PRODUCTVERSION CUEFRAME_PARTS
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", "CueFrame"
+      VALUE "FileVersion", CUEFRAME_VERSION
+      VALUE "InternalName", "CueFrame"
+      VALUE "ProductName", "CueFrame"
+      VALUE "ProductVersion", CUEFRAME_VERSION
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
