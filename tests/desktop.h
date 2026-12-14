@@ -555,6 +555,10 @@ struct Harness {
         ShowWindow(host, SW_HIDE);
         owner.overlay = owner.makeOverlay();
         Overlay& o = *owner.overlay;
+        // RegisterHotKey spans Win32 desktops. Use the same synthetic chords
+        // as the CLI test, never reserve the running recorder's default keys.
+        for (UINT i = 0; i < 3; ++i)
+            o.bindings[i + 2] = {MOD_CONTROL | MOD_ALT | MOD_SHIFT, VK_F20 + i};
         o.sheet.resize(width(desktop()), height(desktop()));
         o.begin(true, c, [&](Result result) {
             r = std::move(result);
@@ -698,6 +702,8 @@ struct Harness {
                             "live toolbar hidden from remote");
                     require(GetWindowLongPtrW(o.rootWnd, GWL_EXSTYLE) & WS_EX_LAYERED, "live overlay is not layered");
                     doc["layered"] = true;
+                    require(o.keys[0] && o.keys[1] && o.keys[2], "synthetic recording keys unavailable");
+                    doc["isolatedRecordingKeys"] = true;
                     auto recorder = o.recorder.get();
                     ShowWindow(o.bar, SW_HIDE);
                     require(open(true) && state() == InstanceGate::recording && !IsWindowVisible(host) &&
