@@ -11,11 +11,12 @@ using Progress = std::function<void(int)>;
 
 uint64_t versionNumber(std::string_view text);
 Release parseRelease(const json& doc);
+Release parseChecksum(const string& version, std::string_view body);
 Release latest(std::stop_token stop = {});
 json checkLatest();
 string sha256(std::string_view bytes);
 fs::path stage(const Release& release, const string& zip, std::string_view current);
-string package(const Release& release, std::stop_token stop, const Progress& progress);
+string package(Release& release, std::stop_token stop, const Progress& progress);
 HANDLE start(const fs::path& binary, bool asBubble);
 void activate(const fs::path& binary, std::string_view version);
 fs::path installed(std::string_view current);

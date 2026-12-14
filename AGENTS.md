@@ -16,7 +16,7 @@
 
 - `src/update_network.cpp` 只读 EmberVers/CueFrame 的最新正式版。点击更新时再次核对版本。禁止从 WebView、命令行或设置接收下载地址、安装路径、校验值或脚本。自动检查默认每天一次，禁止静默安装。
 - `src/update.cpp` 与 `tools/package.ps1` 共用 `tools/package-files.txt`，校验 ZIP 与文件后分目录保存，窗口 ready 后才切换入口。旧版用已知清单解压，变更便携包文件集合前先考虑升级兼容。禁止覆盖源码、便携根目录、Codex 缓存或中断 stdio。更新时 `src/studio_updates.cpp` 在点击和下载完成时都要核对采集、试听、草稿和对话状态。
-- `pwsh -File tools/prepare-release.ps1` 在本地构建和验证，不发版。发布要先明确获准，再在已验收的 `Dev` 上手动运行 `.github/workflows/release.yml`，核对最终分支、标签、Release、匿名下载与 `python tests/updates.py --online`。若流程中断，核实草稿和提交后用相同版本重试。不要重写已发布的标签。
+- `pwsh -File tools/prepare-release.ps1` 在本地构建和验证，不发版。发布要先明确获准，再在已验收的 `Dev` 上手动运行 `.github/workflows/release.yml`，核对最终分支、标签、Release、匿名下载与 `python tests/updates.py --online --require-current`。若流程中断，核实草稿和提交后用相同版本重试。不要重写已发布的标签。
 
 ## G.A.T.E
 

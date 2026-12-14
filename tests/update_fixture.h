@@ -45,6 +45,13 @@ inline int checkUpdatePackage(const fs::path& dir, bool online) {
         } else {
             auto feed = readJson(box / "release.json");
             r = parseRelease(feed);
+            const auto line = r.hash + "  CueFrame-" + r.version + "-win-x64.zip";
+            require(parseChecksum(r.version, line + "\r\n").hash == r.hash &&
+                        parseChecksum(r.version, line + "\n").hash == r.hash,
+                    "invalid checksum format");
+            for (const auto& text : {line + " extra", line + "\n" + line, "X" + line.substr(1), line.substr(1)})
+                require(rejects([&] { parseChecksum(r.version, text); }), "ambiguous checksum accepted");
+            require(rejects([&] { parseChecksum("99.999.1", line); }), "checksum for different version accepted");
             for (string key : {"draft", "prerelease"}) {
                 auto bad = feed;
                 bad[key] = true;
