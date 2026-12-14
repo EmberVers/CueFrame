@@ -73,7 +73,7 @@ void updateBinding(HWND wnd, Bindings& list, int slot, Binding key) {
     if (key.vk) {
         for (int i = 0; i < int(list.size()); ++i)
             if (i != slot && key == list[i])
-                throw std::runtime_error("这个快捷键已在随讲里使用");
+                throw std::runtime_error("这个快捷键已在 CueFrame 里使用");
         if (!key.bind(wnd, hotStart + 20))
             throw std::runtime_error("快捷键已被占用");
         UnregisterHotKey(wnd, hotStart + 20);

@@ -128,29 +128,6 @@ string base64(std::string_view bytes) {
     out.resize(n);
     return out;
 }
-bool copyText(HWND h, const wstring& text) {
-    size_t bytes = (text.size() + 1) * sizeof(wchar_t);
-    HGLOBAL block = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (!block)
-        return false;
-    void* p = GlobalLock(block);
-    if (!p) {
-        GlobalFree(block);
-        return false;
-    }
-    memcpy(p, text.c_str(), bytes);
-    GlobalUnlock(block);
-    if (!OpenClipboard(h)) {
-        GlobalFree(block);
-        return false;
-    }
-    EmptyClipboard();
-    bool ok = SetClipboardData(CF_UNICODETEXT, block) != nullptr;
-    CloseClipboard();
-    if (!ok)
-        GlobalFree(block);
-    return ok;
-}
 string message(const fs::path& p) {
     return (p.extension() == L".mp4" ? "请用视频理解工具结合画面、标注与声音，按时间顺序理解这段讲解。若有听不清或看"
                                        "不准的地方，请指明时间点。\n"

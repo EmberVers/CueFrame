@@ -39,7 +39,7 @@ def panel(page,html):
     if(a.name==='cueframe_detach')c.detached=true;
     if(a.name==='cueframe_collect'){
       if(a.arguments.id!==c.key)throw Error("wrong clip ticket");
-      s=c.ready?{state:'selected',name:c.file,prompt:c.file,image:index===0?'iVBORw0KGgo=':null,bytes:150}:{state:'pending'};
+      s=c.copied?{state:'closed'}:c.ready?{state:'selected',name:c.file,prompt:c.file,image:index===0?'iVBORw0KGgo=':null,bytes:150}:{state:'pending'};
     }
     if(a.name==='cueframe_ack'){
       if(a.arguments.id!==c.key||a.arguments.name!==c.file)throw Error("wrong receipt");
@@ -83,6 +83,13 @@ def panel(page,html):
  assert page.evaluate('store.map(x=>x.draft)')==['notes A|image','notes B|B.mp4']
  a.locator('#abandon').click()
  page.wait_for_function('store[0].detached')
+ # A native clipboard completion only closes the pending ticket.
+ page.evaluate('Object.assign(store[0],{copied:true,ack:false,detached:false})')
+ a.locator('[data-act=shot]').last.click()
+ expect(a.locator('#pending')).to_be_visible()
+ expect(a.locator('#home')).to_be_visible(timeout=5000)
+ assert page.evaluate('events')==replies and not page.evaluate('store[0].ack')
+ assert page.evaluate('store[0].draft')=='notes A|image'
  print('Panels: reversed delivery, per-ticket ack, draft append, no send, detach passed')
 try:
  html=read_html()

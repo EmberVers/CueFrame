@@ -19,6 +19,7 @@ def native(page):
     """)
     page.goto(url)
     assert page.evaluate('messages[0].action')=='ready'
+    assert page.locator('#titlebar h1').inner_text()=='CueFrame'
     page.screenshot(path=out/'home.png')
     for reply,decision in enumerate(['cancel','escape','discard'],1):
         page.evaluate("recv({event:'selectionPending'});recv({event:'selectionPending'})")
@@ -75,6 +76,7 @@ def native(page):
     page.locator('#backBtn').click()
     assert not page.locator("#home").is_hidden()
     page.set_viewport_size({'width':330,'height':560})
+    # Narrow home with a linked panel.
     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
     page.screenshot(path=out/'narrow.png')
     page.locator('#dismissTest').click()
@@ -107,6 +109,12 @@ def gate_settings(page):
       })}
     }""")
     page.goto(url)
+    def switch_edge(key):
+        box=page.locator('input[data-key='+key+']').bounding_box()
+        assert box and box['height']>0
+        return box['x']+box['width']
+    edge=switch_edge('mic')
+    assert edge==switch_edge('system')
     def writes():
         return page.evaluate("messages.filter(m=>m.action==='save').map(m=>m.settings)")
     def fits():
@@ -137,6 +145,7 @@ def gate_settings(page):
     assert writes_before==writes()
     page.locator('#gain [role=slider]').press('ArrowRight')
     assert writes()[-1]['gain']==11
+    assert edge==switch_edge('enhance')
     page.locator('label[for=enhance]').click()
     assert writes()[-1]['enhance']==False
     page.locator('#systemVolume [role=slider]').press('End')
@@ -148,7 +157,9 @@ def gate_settings(page):
     assert writes()[-1]['maxEdge']==0
     page.locator('label[for=follow]').click()
     assert writes()[-1]['follow']==False
-    page.get_by_text('鼠标指针',exact=True).click()
+    assert edge==switch_edge('follow')==switch_edge('cursor')
+    page.screenshot(path=out/'record-prefs.png')
+    page.locator('label[for=cursor]').click()
     assert writes()[-1]['cursor']==False
     page.locator('#days').click()
     page.get_by_role('option',name='30 天后',exact=True).click()
@@ -245,6 +256,16 @@ def history(page, touch=False):
     assert page.evaluate('scrollY')==offset and offset>0
     target.locator('.history-open').click()
     assert page.evaluate('messages.at(-1)')==dict(action='open',name=many[13]['name'])
+    for video,label in [(True,'复制 MP4'),(False,'复制 PNG')]:
+        info=dict(saved,event='preview',draft=False,video=video,url='data:,' if video else 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAE/wH+HVw1AAAAAElFTkSuQmCC')
+        page.evaluate('info=>recv(info)',info)
+        assert page.locator('#copyBtn').is_hidden()
+        page.get_by_role('button',name=label,exact=True).click()
+        assert page.evaluate('messages.at(-1).action')=='copy'
+        assert page.locator('dialog[open]').count()==0
+    page.evaluate("recv({event:'copied'})")
+    assert page.locator('#home').is_visible() and page.locator('#preview').is_hidden()
+    assert not page.locator('dialog[open]').count()
     page.close()
 
 with sync_playwright() as pw:

@@ -8,6 +8,7 @@
 #include "storage.h"
 #include "fixtures.h"
 #include "studio_test.h"
+#include "clipboard_fixture.h"
 #include "window_fixture.h"
 namespace cf {
 void setTestRoot(const fs::path&);
@@ -66,6 +67,22 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
             writeFile(dir / (std::to_wstring(GetCurrentProcessId()) + L"-instance-error.txt"), e.what());
             return 2;
         }
+    }
+    if (wstring(args) == L"--clipboard") {
+        json doc;
+        try {
+            // A private desktop also keeps the hidden test owner off the real screen.
+            auto desktop =
+                CreateDesktopW((L"CueFrameCopy" + wide(token())).c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr);
+            require(desktop && SetThreadDesktop(desktop), "no isolated desktop");
+            setTestRoot(dir / L"clipboard" / wide(token()) / L"合成素材");
+            Runtime rt;
+            ClipboardProbe::test(dir, doc);
+        } catch (const std::exception& e) {
+            doc["error"] = e.what();
+        }
+        writeFile(dir / L"clipboard.json", doc.dump(2));
+        return doc.contains("error");
     }
     if (wstring(args) == L"--affinity") {
         json doc;
@@ -174,7 +191,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
                 g.Clear(0xff172535);
                 Gdiplus::SolidBrush b(0xff6bdac4);
                 g.FillRectangle(&b, i * 5, 120, 110, 96);
-                label(g, L"随讲 · 麦克风测试", 0, 8, 640, 70, 24);
+                label(g, L"CueFrame · 麦克风测试", 0, 8, 640, 70, 24);
             }
             if (i == 10)
                 pic.png(dir / L"frame.png");

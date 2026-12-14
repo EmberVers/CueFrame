@@ -266,28 +266,28 @@ json managementTools() {
               {{"type", "object"}, {"properties", props}, {"required", required}, {"additionalProperties", false}}},
              {"annotations", {{"readOnlyHint", read}, {"destructiveHint", destructive}, {"openWorldHint", false}}}});
     };
-    add("cueframe_settings", "查看随讲设置", "Read local recording settings, hotkeys and app status. No device IDs.",
+    add("cueframe_settings", "查看 CueFrame 设置", "Read local recording settings, hotkeys and app status. No device IDs.",
         json::object(), json::array(), true);
     result.back()["_meta"] = {{"ui", {{"visibility", json::array({"app", "model"})}}}};
-    add("cueframe_set_hotkey", "更改随讲快捷键",
+    add("cueframe_set_hotkey", "更改 CueFrame 快捷键",
         "Set one shortcut by action. Use Ctrl+Alt+J or F1-F24 except F12. "
         "An empty binding explicitly clears it. Never start a capture.",
         {{"action", {{"type", "string"}, {"enum", actions}}}, {"binding", {{"type", "string"}}}},
         json::array({"action", "binding"}), false);
-    add("cueframe_set_preference", "更改随讲设置",
+    add("cueframe_set_preference", "更改 CueFrame 设置",
         "Change one local preference for future captures. fps 15/30/45/60, "
         "quality 0..2, maxEdge 0/1280/1920/2560, gain 0..30 dB, systemVolume 0..100, retentionDays 1/3/7/14/30/90. "
         "Other options are booleans. Does not activate any devices or record.",
         {{"key", {{"type", "string"}, {"enum", preferences}}},
          {"value", {{"anyOf", json::array({json{{"type", "integer"}}, json{{"type", "boolean"}}})}}}},
         json::array({"key", "value"}), false);
-    add("cueframe_history", "查看随讲历史",
+    add("cueframe_history", "查看 CueFrame 历史",
         "List local saved clip metadata only when requested. No draft or media bytes. "
         "Expiry is in Unix seconds. Use the exact name to manage an item.",
         {{"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 100}}},
          {"offset", {{"type", "integer"}, {"minimum", 0}}}},
         json::array(), true);
-    add("cueframe_manage_history", "管理随讲历史",
+    add("cueframe_manage_history", "管理 CueFrame 历史",
         "Pin or unpin by exact name. Delete one name or clean saved history. "
         "For delete/clean, omit apply to preview. To execute an authorized removal, repeat the same options and set "
         "apply to the returned token. Pinned and legacy items are excluded unless includePinned is explicitly "

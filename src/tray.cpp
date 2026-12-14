@@ -21,7 +21,7 @@ void Studio::installTray() {
     n.hIcon = reinterpret_cast<HICON>(GetClassLongPtrW(hwnd, GCLP_HICONSM));
     if (!n.hIcon)
         n.hIcon = reinterpret_cast<HICON>(GetClassLongPtrW(hwnd, GCLP_HICON));
-    wcscpy_s(n.szTip, L"随讲 · CueFrame");
+    wcscpy_s(n.szTip, L"CueFrame");
     // Keep a single (HWND, ID) across repeated broadcasts and dpi changes.
     // Explorer may still be starting when a launcher is restored.
     trayActive = n.hIcon && (Shell_NotifyIconW(NIM_MODIFY, &n) || Shell_NotifyIconW(NIM_ADD, &n));
@@ -84,13 +84,13 @@ void Studio::trayAction(WPARAM wp, LPARAM lp) {
     if (!menu)
         return;
     if (compact || tucked)
-        AppendMenuW(menu, MF_STRING, showWindow, L"打开随讲");
+        AppendMenuW(menu, MF_STRING, showWindow, L"打开 CueFrame");
     if ((!compact || tucked) && canSwitch())
         AppendMenuW(menu, MF_STRING, showBubble, L"显示气泡");
     if (!tucked)
         AppendMenuW(menu, MF_STRING, hide, L"收起到托盘");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING | ((confirming || waitingAck) ? MF_GRAYED : 0), quit, L"退出随讲");
+    AppendMenuW(menu, MF_STRING | ((confirming || waitingAck) ? MF_GRAYED : 0), quit, L"退出 CueFrame");
     POINT at{};
     GetCursorPos(&at);
     SetForegroundWindow(hwnd);

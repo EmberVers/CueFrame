@@ -1,11 +1,14 @@
 #pragma once
 #include "overlay.h"
+#include "clipboard.h"
 #include <WebView2.h>
 #include <wrl/event.h>
 namespace cf {
 class Studio {
     friend struct StudioProbe;
+    friend struct ClipboardProbe;
     friend struct Harness;
+    MediaClipboard clipboard;
     HWND hwnd = nullptr;
     static constexpr UINT trayMessage = WM_APP + 36, trayTimer = 6;
     bool trayActive = false, trayV4 = false, tucked = false;
@@ -63,6 +66,7 @@ class Studio {
     void keepCurrent(bool pinned);
     void updateClip();
     void save();
+    void completeCopy();
     void endCapture();
     void launchWeb();
 

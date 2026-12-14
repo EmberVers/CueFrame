@@ -1,6 +1,6 @@
 {
   "name": "cueframe-local",
-  "interface": {"displayName": "随讲 · 本地插件"},
+  "interface": {"displayName": "CueFrame"},
   "plugins": [
     {
       "name": "cueframe",

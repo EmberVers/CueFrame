@@ -47,10 +47,9 @@
       searchable:false,onChange:v=>changed(key,v)}));
   }
   function createFields(){
-    for(const [key,label] of [['mic','麦克风'],['system','系统声音'],['enhance','人声增强'],['follow','跟随选中窗口']]){
+    for(const [key,label] of [['mic','麦克风'],['system','系统声音'],['enhance','人声增强'],['follow','跟随选中窗口'],['cursor','录制鼠标指针']]){
       mount(key,Gate.Switch({key,label,value:settings[key],onChange:v=>changed(key,v)}));
     }
-    mount('cursor',Gate.Checkbox({label:'鼠标指针',value:settings.cursor,onChange:v=>changed('cursor',v)}));
     choices('录制帧率','fps',[15,30,45,60].map(n=>[n,String(n)]));
     choices('画质','quality',[[0,'节省空间'],[1,'均衡'],[2,'高清']]);
     choices('最长边','maxEdge',[[1280,'1280 px'],[1920,'1920 px'],[2560,'2560 px'],[0,'原始尺寸优先']],Gate.ComboBox);
@@ -98,7 +97,7 @@
   }
   function drawKeys(){
     $('keyScope').textContent=keyScope==='launcher'?'仅独立窗口响应启动键':
-      keyScope==='ambiguous'?'多个会话已打开 · 启动键暂停':'随讲运行时';
+      keyScope==='ambiguous'?'多个会话已打开 · 启动键暂停':'CueFrame 运行时';
     keyFields.forEach(({input,conflict},i)=>{
       if(i!==editing)input.setValue(hotkeys[i]?.label||'');
       conflict.hidden=!conflicts.includes(i);
@@ -148,15 +147,16 @@
     $('discardBtn').hidden=!clip.draft;
     view.pinState($('pinBtn'),clip.pinned,days);
     $('fileLabel').textContent=expiry(clip);
-    const copy=view.action('copyBtn',clip.video?'复制引用':'复制图片','copy');
-    copy.hidden=clip.video&&(!linked||inserted);
-    copy.onclick=()=>clip.video?saveClip('copy'):post('pasteImage',{name:clip.name});
+    const copyLabel=clip.video?'复制 MP4':'复制 PNG';
+    const copy=view.action('copyBtn',copyLabel,'copy');
+    copy.hidden=!linked||inserted;
+    copy.onclick=()=>saveClip('copy');
     view.action('retry',clip.video?'重录':'重截','reset').onclick=()=>{
       const video=clip.video;leave(()=>start(video));
     };
-    view.textButton('deliver',linked&&!inserted?'加入当前对话':'复制给 Codex',
+    view.textButton('deliver',linked&&!inserted?'加入当前对话':copyLabel,
       linked&&!inserted?'add':'copy','primary',
-      (clip.draft?'引用后保留 '+days+' 天。':'')+'发送后分析素材可能上传文件').disabled=waiting;
+      linked&&!inserted?'发送后分析素材可能上传文件':(clip.video?'复制视频文件':'复制图片和文件')).disabled=waiting;
     if(waiting)pendingAck();
   }
   function leave(next){
@@ -188,8 +188,7 @@
     all('#studio>section').forEach(s=>s.hidden=s.id!==name);
     $('backBtn').hidden=name==='home'||name==='pending';
     document.querySelector('#titlebar .logo').toggleAttribute('hidden',!$('backBtn').hidden);
-    document.querySelector('h1').textContent=({prefs:'设置',history:'历史',preview:'预览'})[name]||'随讲';
-    document.querySelector('.brand').hidden=name!=='home';
+    document.querySelector('h1').textContent=({prefs:'设置',history:'历史',preview:'预览'})[name]||'CueFrame';
     $('compactBtn').hidden=name!=='home';
     $('settingsBtn').hidden=name==='prefs'||name==='pending';
     $('historyBtn').hidden=name==='history'||name==='pending'||(name==='preview'&&fromHistory);
@@ -256,7 +255,7 @@
   function start(video){
     silence();warn('');if(samples)clearTest();
     if(embedded)return launch(video?'video':'shot');
-    if(!native)return warn('请从 Codex 的随讲面板或 CueFrame.exe 启动，浏览器预览无法采集桌面。');
+    if(!native)return warn('请从 Codex 的 CueFrame 面板或 CueFrame.exe 启动，浏览器预览无法采集桌面。');
     if(video&&settings.mic&&(!inputs.length||(settings.device&&!inputs.some(d=>d.id===settings.device)))){
       preferences('audioTab');warn('请连接麦克风并刷新');return;
     }
@@ -285,10 +284,12 @@
     v.onerror=()=>warn('当前控件无法预览此素材。文件已保存在本机，可点击文件夹核对。');
     $('media').replaceChildren(v);v.src=j.url;update();
     controls();
-    $('reviewNote').textContent=d.warning||(j.video&&d.skipped>0?'有 '+d.skipped+' 帧未能按时采集，音画仍共用时间轴。':'');
+    $('reviewNote').classList.toggle('fault',!!d.warning);
+    const notes=[];
+    if(j.video&&d.targetClosed)notes.push('目标窗口已关闭，录制结束');
+    if(j.video&&d.skipped>0)notes.push('跳过 '+d.skipped+' 帧');
+    $('reviewNote').textContent=d.warning||notes.join(' · ');
     $('reviewNote').hidden=!$('reviewNote').textContent;
-
-
   }
   function pendingAck(){
     view.textButton('deliver','等待面板确认…','','primary').disabled=true;
@@ -363,7 +364,7 @@
         clip=null;inserted=false;waiting=false;fromHistory=false;historyScroll=0;afterChoice=null;
         if(samples)clearTest();
         if(j.localFonts)view.useLocalFonts();
-        if(j.version)document.querySelector('h1').title='随讲 '+j.version+(j.localFonts?' · MiSans / Gilroy':'');
+        if(j.version)document.querySelector('h1').title='CueFrame '+j.version+(j.localFonts?' · MiSans / Gilroy':'');
         linked=j.link||'';days=j.days||7;fields.days.setValue(days);
         hotkeys=j.keys||[];drawKeys();
         Object.assign(settings,j.settings);renderDevices(j.devices||[]);show('home');
@@ -410,6 +411,9 @@
         break;
       }
       case 'closing':leave(()=>post('close'));break;
+      case 'copied':
+        clip=null;fromHistory=false;afterChoice=null;waiting=false;inserted=false;linked='';
+        show('home');break;
       case 'discarded':clip=null;show('home');nextStep();break;
       case 'retained':{
         if(j.name!==clip?.name||page!=='preview')return;
@@ -494,8 +498,8 @@
   }
   async function call(name,args={}){
     const r=await rpc('tools/call',{name,arguments:args});
-    if(r.isError)throw new Error(r.content?.[0]?.text||'随讲没有响应');
-    if(!r.structuredContent)throw new Error('未收到随讲的返回结果');
+    if(r.isError)throw new Error(r.content?.[0]?.text||'CueFrame 暂无响应');
+    if(!r.structuredContent)throw new Error('未收到 CueFrame 的返回结果');
     return r.structuredContent;
   }
   function resize(){
@@ -512,7 +516,7 @@
     if(!canDraft){
       call('cueframe_detach',{id:ticket}).catch(()=>{});
       $('pendingTitle').textContent='当前客户端未提供草稿接口';
-      $('pendingBody').textContent='请在随讲窗口点击「复制给 Codex」，然后粘贴到目标对话。';
+      $('pendingBody').textContent='请在 CueFrame 窗口复制图片或视频文件，再粘贴到目标对话。';
       return;
     }
     busy=true;$('abandon').disabled=true;$('retryDraft').hidden=true;
@@ -539,7 +543,7 @@
       const r=await call('cueframe_collect',{id:ticket});
       if(pendingTicket!==ticket)return;
       if(r.state==='busy'){
-        resetPending();warn('请先完成随讲窗口中的操作。');return
+        resetPending();warn('请先完成 CueFrame 窗口中的操作。');return
       }
       if(r.state==='closed'||r.state==='expired'){
         const selected=!!retryPayload;resetPending();
@@ -566,10 +570,10 @@
     busy=true;
     try{
       const result=await call('cueframe_launch',{mode,settings});
-      if(!result.id)throw new Error('打开随讲失败');
+      if(!result.id)throw new Error('打开 CueFrame 失败');
       pendingTicket=linked=result.id;
       show('pending');
-      $('pendingTitle').textContent='在随讲窗口继续';
+      $('pendingTitle').textContent='在 CueFrame 窗口继续';
       $('pendingBody').textContent='窗口 #'+linked.slice(0,4).toUpperCase();
       view.textButton('abandon','返回面板','back');
       pollTimer=setTimeout(()=>poll(result.id),1000);
@@ -595,7 +599,7 @@
       bridgeReady=true;notify('ui/notifications/initialized',{});
       resize();await loadPrefs();
       if(!canDraft)warn('此客户端未声明可编辑草稿接口。可在本机窗口复制后粘贴。');
-    }catch(e){warn(e.message+' 也可请求 Codex「打开随讲本机窗口」。')}
+    }catch(e){warn(e.message+' 也可请求 Codex「打开 CueFrame 本机窗口」。')}
   }
   paint();show('home');
   if(native){
@@ -606,6 +610,6 @@
     new ResizeObserver(resize).observe($('studio'));
     connect();
   }
-  else warn('此页面仅供查看。采集请从随讲插件或 CueFrame.exe 打开。');
+  else warn('此页面仅供查看。采集请从 CueFrame 插件或 CueFrame.exe 打开。');
 })();
 

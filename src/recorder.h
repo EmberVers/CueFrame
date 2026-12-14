@@ -17,7 +17,7 @@ struct Report {
     string error;
     int frames = 0, skipped = 0, w = 0, h = 0;
     Tick duration = 0;
-    bool fragmented = false, heard = false;
+    bool fragmented = false, heard = false, targetClosed = false;
     float peak = 0;
     json describe() const;
 };
@@ -57,7 +57,8 @@ class Recorder {
   public:
     Monitor meter;
     Report report;
-    void start(Scene& state, Settings s, fs::path output);
+    using OpenAudio = std::unique_ptr<Sound> (*)(const string& device, bool system);
+    void start(Scene& state, Settings s, fs::path output, OpenAudio openAudio = nullptr);
     void stop();
     void join();
     ~Recorder();

@@ -6,6 +6,8 @@
 namespace cf {
 namespace gd = Gdiplus;
 static constexpr uint32_t palette[] = {0xff573e, 0xffcb49, 0x3dd7aa, 0x549bff, 0xd988ff, 0xffffff, 0x171a22};
+static constexpr const wchar_t* paletteNames[] = {L"珊瑚红", L"金黄", L"薄荷绿", L"天蓝", L"紫色", L"白色", L"黑色"};
+static_assert(std::size(palette) == std::size(paletteNames));
 static constexpr wchar_t overlayClass[] = L"CueFrame.InkSurface";
 static constexpr UINT timerId = 31, hintTimer = 32;
 static constexpr uint32_t translucent(uint32_t rgb, BYTE alpha) {
@@ -120,11 +122,11 @@ void Overlay::begin(bool video, Settings s, std::function<void(Result)> cb) {
     wc.style = CS_DBLCLKS;
     RegisterClassExW(&wc);
     rootWnd =
-        CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, overlayClass, L"随讲 · 选择范围", WS_POPUP, world.left,
+        CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, overlayClass, L"CueFrame · 选择范围", WS_POPUP, world.left,
                         world.top, width(world), height(world), nullptr, nullptr, wc.hInstance, this);
     if (!rootWnd)
         throw std::runtime_error("无法启动选区工具");
-    bar = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, overlayClass, L"随讲 · 工具条",
+    bar = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, overlayClass, L"CueFrame · 工具条",
                           WS_POPUP, 0, 0, 1, 1, rootWnd, nullptr, wc.hInstance, this);
     if (!bar)
         throw std::runtime_error("无法启动录制工具条");
@@ -260,7 +262,10 @@ void Overlay::confirm() {
 void Overlay::park() {
     if (!ready() || parkedSelection)
         return;
+    commitTap();
+    completingTap = false;
     parkedSelection = true;
+    paletteOpen = false;
     shade.reset();
     hint(-1);
     if (GetCapture() == rootWnd || GetCapture() == bar)
@@ -299,6 +304,9 @@ void Overlay::revealTools() {
     paintBar();
 }
 void Overlay::selectAgain() {
+    tap.reset();
+    completingTap = false;
+    paletteOpen = false;
     shade.reset();
     hint(-1);
     ShowWindow(bar, SW_HIDE);
@@ -347,15 +355,33 @@ int Overlay::handleAt(POINT p) {
     return hit;
 }
 
+bool Overlay::dismissPalette() {
+    if (!paletteOpen)
+        return false;
+    paletteOpen = false;
+    layout();
+    return true;
+}
+
+RECT Overlay::noticeBounds() const {
+    if (!noticeUntil || now() >= noticeUntil)
+        return {};
+    // Keep elapsed time, freeze, pause and stop visible and usable throughout a take.
+    if (view == View::recording && dividers.size() >= 2)
+        return {dividers.front(), 0, dividers.back(), strip.h};
+    return rect(0, 0, strip.w, strip.h);
+}
+
 void Overlay::layout() {
     hint(-1);
     items.clear();
-    hover = -1;
+    dividers.clear();
+    hover = down = -1;
     auto work = workArea(choice);
     int full = width(work);
     float want = GetDpiForWindow(rootWnd) / 96.f;
     const bool showOptions = view == View::ready && wantVideo;
-    scale = min(want, max(.55f, float(full - 20) / (showOptions ? 1050.f : 810.f)));
+    scale = min(want, max(.55f, float(full - 20) / (showOptions ? 970.f : 740.f)));
     int x = u(gate::space + gate::lineWidth), h = u(gate::button + 2 * (gate::space + gate::lineWidth)),
         button = u(gate::button);
     auto add = [&](Cmd c, const wchar_t* text, const wchar_t* tipText, int n = 0) {
@@ -363,29 +389,48 @@ void Overlay::layout() {
         items.push_back({c, rect(x, u(gate::space + gate::lineWidth), w, button), tipText, text});
         x += w + u(2);
     };
+    auto group = [&]() {
+        dividers.push_back(x + (u(gate::gap) - u(2)) / 2);
+        x += u(gate::gap);
+    };
     add(Cmd::grip, L"", L"拖动工具条", 16);
     add(Cmd::level, L"",
         view == View::ready ? (target ? L"切换跟随窗口与固定区域" : L"固定选区 · 拖边缘微调，方向键移动")
                             : L"录制时长与麦克风电平",
-        view == View::ready ? 120 : (!config.mic && config.system ? 128 : 112));
-    x += u(6);
-    add(Cmd::point, L"", L"操作桌面 · 冻结时只指示");
+        view == View::ready ? 112 : 116);
+    group();
+    const auto toolCount = (view == View::ready && !wantVideo) ? 5 : 7;
+    const int step = button + u(2);
     auto withKey = [&](const wchar_t* name, int n) {
         auto key = bindings[n].caption();
         return wstring(name) + (key.empty() ? L"" : L"   " + key);
     };
-    add(Cmd::pen, L"", withKey(L"画笔", 5).c_str());
-    add(Cmd::arrow, L"", L"箭头");
-    add(Cmd::box, L"", L"方框");
-    add(Cmd::marker, L"", L"荧光笔");
-    if (view != View::ready || wantVideo) {
-        add(Cmd::laser, L"", L"临时笔 · 3 秒渐隐");
-        add(Cmd::lens, L"", L"局部放大");
+    if (paletteOpen) {
+        // Reuse the ink slots. Neither the strip nor its recording controls
+        // move, and the palette never needs a second window on top of a video.
+        int start = x;
+        for (size_t i = 0; i < std::size(palette); ++i) {
+            int right = start + int((i + 1) * toolCount * step / std::size(palette));
+            items.push_back({Cmd::chooseColor, rect(x, u(gate::space + gate::lineWidth), right - x - u(2), button),
+                             paletteNames[i], L"", int(i)});
+            x = right;
+        }
+    } else {
+        add(Cmd::point, L"", view == View::ready ? L"移动选区" : L"操作桌面 · 冻结时只指示");
+        add(Cmd::pen, L"", withKey(L"画笔", 5).c_str());
+        add(Cmd::arrow, L"", L"箭头");
+        add(Cmd::box, L"", L"方框");
+        add(Cmd::marker, L"", L"荧光笔");
+        if (toolCount == 7) {
+            add(Cmd::laser, L"", L"临时笔 · 3 秒渐隐");
+            add(Cmd::lens, L"", L"局部放大");
+        }
     }
-    add(Cmd::color, L"", L"切换颜色");
+    add(Cmd::color, L"", paletteOpen ? L"收起调色板" : L"画笔颜色");
+    group();
     add(Cmd::undo, L"", L"撤销最后一笔");
     add(Cmd::erase, L"", L"清空所有标注");
-    x += u(8);
+    group();
     if (showOptions) {
         add(Cmd::microphone, L"", config.mic ? L"关闭麦克风" : L"打开麦克风");
         add(Cmd::systemSound, L"", config.system ? L"关闭系统声音" : L"打开系统声音");
@@ -394,24 +439,22 @@ void Overlay::layout() {
             const auto label = std::to_wstring(frameRate(cmd));
             add(cmd, label.c_str(), (L"本次录制 · " + label + L" FPS").c_str(), 31);
         }
-        x += u(gate::gap);
+        group();
     }
     if (view == View::ready) {
-        add(Cmd::reselect, L"重选", L"重新选择区域", 48);
+        add(Cmd::reselect, L"", L"重新选择区域");
         if (wantVideo)
-            add(Cmd::freeze, L"定格", L"以静止画面开始讲解", 51);
-        add(Cmd::record,
-            config.mic ? (wantVideo ? L"开始录制" : L"配音讲解") : (config.system ? L"仅录系统声" : L"静音录制"),
-            L"开始录制 MP4", 92);
+            add(Cmd::freeze, L"", L"冻结画面");
+        add(Cmd::record, L"", wantVideo ? L"开始录制" : L"录制截图讲解");
         if (!wantVideo)
-            add(Cmd::png, L"保存截图", L"保存 PNG 并预览", 85);
-        add(Cmd::close, L"", L"取消 · Esc", 32);
+            add(Cmd::png, L"", L"复制 PNG · 双击选区或 Enter");
+        add(Cmd::close, L"", L"取消 · Esc");
     } else {
-        add(Cmd::freeze, L"冻结", withKey(L"冻结画面", 2).c_str(), 64);
-        add(Cmd::pause, L"", withKey(L"暂停或继续", 3).c_str(), 39);
-        add(Cmd::stop, L"完成", withKey(L"完成录制", 4).c_str(), 76);
+        add(Cmd::freeze, L"", L"冻结画面");
+        add(Cmd::pause, L"", L"暂停录制");
+        add(Cmd::stop, L"", withKey(L"完成录制", 4).c_str());
     }
-    int w = x + u(5);
+    int w = x - u(2) + u(gate::space + gate::lineWidth);
     int left = choice.left + (width(choice) - w) / 2;
     int top = choice.bottom + u(10);
     if (top + h > work.bottom)
@@ -447,6 +490,8 @@ void Overlay::paintBar() {
         InvalidateRect(bar, nullptr, FALSE);
         return;
     }
+    for (int at : dividers)
+        g.DrawLine(&separator, at, strip.h / 2 - u(10), at, strip.h / 2 + u(10));
     bool freeze = view == View::ready ? frozenStart : scene.still != nullptr;
     bool pause = scene.paused;
     for (int j = 0; j < int(items.size()); ++j) {
@@ -470,7 +515,8 @@ void Overlay::paintBar() {
             type.draw(g, item.text, x, y, w, h, gate::body * scale, selected ? gate::signal : gate::ink, selected);
             continue;
         }
-        bool active = (id == Cmd::microphone && config.mic) || (id == Cmd::systemSound && config.system) ||
+        bool active = (id == Cmd::color && paletteOpen) || (id == Cmd::microphone && config.mic) ||
+                      (id == Cmd::systemSound && config.system) ||
                       (id == Cmd::point && scene.ink.active == Tool::pointer) ||
                       (id == Cmd::pen && scene.ink.active == Tool::pen) ||
                       (id == Cmd::arrow && scene.ink.active == Tool::arrow) ||
@@ -481,7 +527,8 @@ void Overlay::paintBar() {
                       (id == Cmd::pause && pause);
         bool primary = (id == Cmd::record && wantVideo) || id == Cmd::stop || id == Cmd::png;
         bool dim = disabled(id);
-        if (!dim && (active || primary || hover == j))
+        const bool passive = id == Cmd::level && (view != View::ready || !target);
+        if (!dim && !passive && (active || primary || hover == j))
             rounded(g,
                     primary  ? (down == j    ? pressB
                                 : hover == j ? mainHover
@@ -548,24 +595,31 @@ void Overlay::paintBar() {
                 swprintf_s(buf, L"%02d:%02d", sec / 60, sec % 60);
                 if (!met.ready)
                     wcscpy_s(buf, L"准备中");
-                if (pause)
-                    wcscpy_s(buf, L"已暂停");
-                else if (met.silent)
-                    wcscpy_s(buf, L"麦克风无声");
-                g.FillEllipse(pause ? &muted : &accent, x + u(3), cy - u(4), u(8), u(8));
-                type.draw(g, buf, x + u(14), y, u(64), h, (met.silent ? 11.5f : 14) * scale,
-                          met.silent ? gate::danger : gate::strong, true);
-                if (config.mic) {
-                    int lit = clamp(int((20 * log10f(max(0.0001f, float(met.level))) + 49) / 8), 0, 6);
+                if (pause) {
+                    g.FillRectangle(&solid, x + u(3), cy - u(4), u(2), u(8));
+                    g.FillRectangle(&solid, x + u(8), cy - u(4), u(2), u(8));
+                } else
+                    g.FillEllipse(&accent, x + u(3), cy - u(4), u(8), u(8));
+                type.draw(g, buf, x + u(14), y, u(60), h, 14 * scale, gate::strong, true);
+                if (config.mic || config.system) {
+                    const int lit =
+                        pause ? 0 : clamp(int((20 * log10f(max(0.0001f, float(met.level))) + 49) / 8), 0, 6);
                     for (int k = 0; k < 6; ++k) {
                         int hh = u(4 + 2 * k);
-                        g.FillRectangle(k < lit ? &levelFill : &muted, x + u(81 + k * 4), cy - hh / 2, u(2.5f), hh);
+                        g.FillRectangle(k < lit ? &levelFill : &muted, x + u(81 + k * 5), cy - hh / 2, u(2.5f), hh);
                     }
-                } else
-                    type.draw(g, config.system ? L"仅系统声" : L"静音", x + u(75), y, u(config.system ? 48 : 32), h,
-                              gate::fine * scale, gate::signalHover);
+                } else {
+                    cx = x + u(95);
+                    line(-8, -3, -5, -3);
+                    line(-8, -3, -8, 3);
+                    line(-8, 3, -5, 3);
+                    line(-5, -3, -1, -7);
+                    line(-5, 3, -1, 7);
+                    line(-1, -7, -1, 7);
+                    line(3, -3, 8, 3);
+                    line(3, 3, 8, -3);
+                }
             }
-            g.DrawLine(&separator, r.right + u(2), cy - u(11), r.right + u(2), cy + u(11));
             break;
         }
         case Cmd::point:
@@ -613,9 +667,38 @@ void Overlay::paintBar() {
             line(-2, 1, -2, -5);
             break;
         case Cmd::color: {
-            gd::SolidBrush b(gd::Color(0xff000000 | palette[swatch]));
-            ring(9);
-            g.FillEllipse(&b, cx - u(7), cy - u(7), u(14), u(14));
+            // A painter's palette with a flat ink sample below it. Keep
+            // round record symbols exclusive to capture and its live status.
+            auto path = g.Save();
+            g.TranslateTransform(float(cx), float(cy - 2 * scale));
+            g.ScaleTransform(scale, scale);
+            gd::Pen edge(gd::Color(fg), 1.4f);
+            gd::GraphicsPath shape;
+            shape.AddBezier(-8.f, 0.f, -8.f, -9.f, 3.f, -10.f, 7.f, -4.f);
+            shape.AddBezier(7.f, -4.f, 10.f, 0.f, 6.f, 4.f, 3.f, 2.f);
+            shape.AddBezier(3.f, 2.f, 0.f, 0.f, -1.f, 3.f, 1.f, 5.f);
+            shape.AddBezier(1.f, 5.f, 3.f, 9.f, -8.f, 7.f, -8.f, 0.f);
+            g.DrawPath(&edge, &shape);
+            for (auto pt : {POINT{-5, 0}, POINT{-3, -4}, POINT{1, -5}, POINT{5, -2}})
+                g.FillEllipse(&solid, pt.x - 1.1f, pt.y - 1.1f, 2.2f, 2.2f);
+            g.Restore(path);
+            gd::SolidBrush ink(gd::Color(dim ? gate::disabled : (palette[swatch] | 0xff000000)));
+            rounded(g, muted, cx - 10 * scale, cy + 6 * scale, 20 * scale, 5 * scale, 2 * scale);
+            rounded(g, ink, cx - 9 * scale, cy + 7 * scale, 18 * scale, 3 * scale, scale);
+            break;
+        }
+        case Cmd::chooseColor: {
+            const bool chosen = item.sample == swatch;
+            const auto tone = palette[item.sample];
+            gd::SolidBrush chip(gd::Color(tone | 0xff000000));
+            rounded(g, chosen ? solid : muted, cx - 10 * scale, cy - 10 * scale, 20 * scale, 20 * scale, 5 * scale);
+            rounded(g, chip, cx - 9 * scale, cy - 9 * scale, 18 * scale, 18 * scale, 4 * scale);
+            if (chosen) {
+                p.SetWidth(2 * scale);
+                p.SetColor(gd::Color(item.sample == 6 ? gate::strong : gate::onSignal));
+                line(-4, 0, -1, 3);
+                line(-1, 3, 4, -3);
+            }
             break;
         }
         case Cmd::undo:
@@ -648,23 +731,54 @@ void Overlay::paintBar() {
                 line(3, -6, 3, 6);
             }
             break;
+        case Cmd::reselect:
+            // Broken corners distinguish selecting an area from drawing a box.
+            for (int a : {-1, 1})
+                for (int b : {-1, 1}) {
+                    line(8 * a, 3 * b, 8 * a, 7 * b);
+                    line(8 * a, 7 * b, 4 * a, 7 * b);
+                }
+            line(-3, 0, 3, 0);
+            line(0, -3, 0, 3);
+            break;
+        case Cmd::freeze:
+            for (int i = 0; i < 6; i++) {
+                float a = i * 3.14159265f / 3;
+                float dx = sinf(a), dy = cosf(a);
+                line(0, 0, 9 * dx, 9 * dy);
+                for (int side : {-1, 1})
+                    line(5 * dx, 5 * dy, 7 * dx + side * 2.4f * dy, 7 * dy - side * 2.4f * dx);
+            }
+            break;
+        case Cmd::record: {
+            p.SetWidth(1.7f * scale);
+            ring(9);
+            gd::SolidBrush recordDot(primary ? gate::onSignal : gate::danger);
+            g.FillEllipse(&recordDot, cx - 5.5f * scale, cy - 5.5f * scale, 11 * scale, 11 * scale);
+            break;
+        }
+        case Cmd::png:
+            line(-9, -5, -4, -5);
+            line(-4, -5, -2, -8);
+            line(-2, -8, 2, -8);
+            line(2, -8, 4, -5);
+            line(4, -5, 9, -5);
+            line(9, -5, 9, 7);
+            line(9, 7, -9, 7);
+            line(-9, 7, -9, -5);
+            g.DrawEllipse(&p, cx - 4 * scale, cy - 3 * scale, 8 * scale, 8 * scale);
+            break;
         case Cmd::stop:
-            rounded(g, solid, float(x + u(12)), float(cy - u(5)), 10 * scale, 10 * scale, 2 * scale);
-            type.draw(g, item.text, x + u(18), y, w - u(19), h, gate::body * scale, fg, true);
+            rounded(g, solid, cx - 6 * scale, cy - 6 * scale, 12 * scale, 12 * scale, 2 * scale);
             break;
         default:
-            type.draw(g, id == Cmd::freeze && freeze ? L"恢复" : item.text, x, y, w, h, gate::body * scale, fg,
-                      primary || active);
+            break;
         }
     }
-    if (pause) {
-        gd::SolidBrush veil(translucent(gate::floating, 168));
-        g.FillRectangle(&veil, int(items[2].box.left), u(3),
-                        int(items[items.size() - 2].box.left - items[2].box.left), strip.h - u(6));
-    }
-    if (now() < noticeUntil) {
-        rounded(g, muted, 6 * scale, 5 * scale, float(strip.w - u(12)), float(strip.h - u(10)), gate::radius * scale);
-        type.draw(g, wide(notice), 0, 0, strip.w, strip.h, gate::body * scale, gate::signalHover);
+    if (auto area = noticeBounds(); width(area) > 0) {
+        rounded(g, muted, float(area.left + u(4)), 5 * scale, float(width(area) - u(8)), float(strip.h - u(10)),
+                gate::radius * scale);
+        type.draw(g, wide(notice), area.left, 0, width(area), strip.h, gate::body * scale, gate::signalHover);
     }
     InvalidateRect(bar, nullptr, FALSE);
 }
@@ -683,9 +797,57 @@ int Overlay::frameRate(Cmd cmd) {
     }
 }
 bool Overlay::disabled(Cmd command) const {
+    if (view == View::saving)
+        return true;
+    if (scene.paused && command != Cmd::pause && command != Cmd::stop && command != Cmd::grip &&
+        command != Cmd::level)
+        return true;
     return (command == Cmd::undo || command == Cmd::erase) && scene.ink.strokes.empty();
 }
+wstring Overlay::tooltip(const Item& item) const {
+    const bool preparing = view == View::ready;
+    auto keyed = [&](wstring text, int n) {
+        auto key = bindings[n].caption();
+        return key.empty() ? text : text + L"   " + key;
+    };
+    switch (item.id) {
+    case Cmd::record: {
+        wstring text = wantVideo ? L"开始录制" : L"录制截图讲解";
+        text += config.mic ? (config.system ? L" · 麦克风和系统声音" : L" · 麦克风")
+                           : (config.system ? L" · 仅系统声音" : L" · 静音");
+        return wantVideo ? text + L"   Enter" : text;
+    }
+    case Cmd::freeze:
+        if (preparing)
+            return frozenStart ? L"从实时画面开始录制" : L"以冻结画面开始录制";
+        return keyed(scene.still ? L"恢复实时画面" : L"冻结画面", 2);
+    case Cmd::pause:
+        return keyed(scene.paused ? L"继续录制" : L"暂停录制", 3);
+    case Cmd::level:
+        if (preparing) {
+            if (target)
+                return follow ? L"切换为固定区域" : L"切换为跟随窗口";
+            return item.tip;
+        }
+        if (scene.paused)
+            return L"已暂停";
+        if (config.mic && recorder && recorder->meter.silent)
+            return L"麦克风暂时没有输入";
+        return config.mic ? (config.system ? L"麦克风电平 · 系统声音已开启" : L"麦克风电平")
+                          : (config.system ? L"仅录系统声音" : L"静音录制");
+    case Cmd::color:
+        if (!paletteOpen)
+            return wstring(L"画笔颜色 · ") + paletteNames[swatch];
+        break;
+    default:
+        break;
+    }
+    return item.tip;
+}
 int Overlay::hit(POINT p) {
+    auto covered = noticeBounds();
+    if (PtInRect(&covered, p))
+        return -1;
     for (int i = 0; i < int(items.size()); ++i)
         if (PtInRect(&items[i].box, p) && !disabled(items[i].id))
             return i;
@@ -705,7 +867,8 @@ void Overlay::hint(int index) {
         return;
     }
     auto& item = items[index];
-    ti.lpszText = item.tip.data();
+    hintText = tooltip(item);
+    ti.lpszText = hintText.data();
     SendMessageW(tip, TTM_UPDATETIPTEXTW, 0, (LPARAM)&ti);
     int y = barRect.top - u(33);
     auto work = workArea(barRect);
@@ -715,6 +878,9 @@ void Overlay::hint(int index) {
     SendMessageW(tip, TTM_TRACKACTIVATE, TRUE, (LPARAM)&ti);
 }
 void Overlay::notify(string text) {
+    hint(-1);
+    hover = down = -1;
+    dismissPalette();
     notice = std::move(text);
     noticeUntil = now() + second * 17 / 10;
     paintBar();
@@ -819,6 +985,8 @@ void Overlay::hotkeys(bool on) {
         notify("部分快捷键已被占用，可使用工具条");
 }
 void Overlay::setPaused(bool pause) {
+    if (pause)
+        dismissPalette();
     std::lock_guard guard(scene.lock);
     Tick t = now();
     if (pause) {
@@ -832,12 +1000,55 @@ void Overlay::setPaused(bool pause) {
     }
     scene.paused = pause;
 }
-void Overlay::action(Cmd c) {
+bool Overlay::nearTap(POINT p, POINT start) const {
+    return abs(p.x - start.x) < max(2, GetSystemMetrics(SM_CXDRAG)) &&
+           abs(p.y - start.y) < max(2, GetSystemMetrics(SM_CYDRAG));
+}
+void Overlay::commitTap() {
+    auto click = std::exchange(tap, std::nullopt);
+    if (click && click->due && click->mark && ready()) {
+        scene.ink.begin(click->at, palette[swatch]);
+        scene.ink.end(now());
+        paintBar();
+        paintBoard();
+    }
+}
+void Overlay::dragTap() {
+    auto click = std::exchange(tap, std::nullopt);
+    if (click->mark)
+        scene.ink.begin(click->at, palette[swatch]);
+    else if (scene.ink.active == Tool::pointer) {
+        edge = 16;
+        was = choice;
+    }
+}
+void Overlay::resumeDrag() {
+    // Windows also sends DBLCLK for a click followed by a drag. Put back
+    // the single mark and trace the drag from the second press.
+    completingTap = false;
+    commitTap();
+    tap = Tap{origin, 0, scene.ink.active != Tool::pointer && scene.ink.active != Tool::lens};
+    ClientToScreen(rootWnd, &origin);
+    dragTap();
+}
+void Overlay::action(Cmd c, int sample) {
+    commitTap();
     if (view == View::saving || view == View::selection || closing)
         return;
-    if (disabled(c) || (scene.paused && c != Cmd::pause && c != Cmd::stop))
+    if (disabled(c))
         return;
     hint(-1);
+    if (c == Cmd::color || c == Cmd::chooseColor) {
+        if (c == Cmd::chooseColor) {
+            if (!paletteOpen || sample < 0 || sample >= int(std::size(palette)))
+                return;
+            swatch = sample;
+        }
+        paletteOpen = !paletteOpen;
+        layout();
+        return;
+    }
+    dismissPalette();
     if (int fps = frameRate(c)) {
         if (view == View::ready && wantVideo) {
             config.fps = fps;
@@ -882,9 +1093,6 @@ void Overlay::action(Cmd c) {
     case Cmd::lens:
         changeTool(Tool::lens);
         return;
-    case Cmd::color:
-        swatch = (swatch + 1) % std::size(palette);
-        break;
     case Cmd::undo:
     case Cmd::erase: {
         std::lock_guard guard(scene.lock);
@@ -975,6 +1183,8 @@ void Overlay::track() {
     ++ticks;
     if (closing || parkedSelection)
         return;
+    if (!completingTap && tap && tap->due && now() >= tap->due)
+        commitTap();
     if (view == View::selection) {
         if (visibleBoard) {
             visibleBoard = false;
@@ -1115,6 +1325,8 @@ void Overlay::finish(Result r) {
 }
 void Overlay::handleKey(int key) {
     if (key == VK_ESCAPE) {
+        if (dismissPalette())
+            return;
         if (view == View::recording) {
             if (!scene.paused)
                 changeTool(Tool::pointer);
@@ -1200,9 +1412,11 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         POINT q = mouseScreen();
         ScreenToClient(h, &q);
         LPCWSTR id = IDC_CROSS;
-        if (tools)
-            id = hit(q) == 0 ? IDC_SIZEALL : IDC_HAND;
-        else if (view != View::selection) {
+        if (tools) {
+            const int at = hit(q);
+            const bool info = at >= 0 && items[at].id == Cmd::level && (view != View::ready || !target);
+            id = at < 0 || info ? IDC_ARROW : at == 0 ? IDC_SIZEALL : IDC_HAND;
+        } else if (view != View::selection) {
             switch (handleAt(q)) {
             case 1:
             case 2:
@@ -1249,21 +1463,39 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             action(scene.ink.active == Tool::pen ? Cmd::point : Cmd::pen);
         return 0;
     case WM_KEYDOWN:
-        handleKey(int(wp));
+        commitTap();
+        if (wp != VK_ESCAPE || !(lp & (1LL << 30)))
+            handleKey(int(wp));
         return 0;
     case WM_RBUTTONUP:
+        commitTap();
+        if (view == View::saving || dismissPalette() || tools)
+            return 0;
         if (view == View::selection)
             requestClose();
-        else if (view == View::ready)
+        else if (view == View::ready && scene.ink.strokes.empty())
             selectAgain();
         else if (!scene.paused)
             changeTool(Tool::pointer);
         return 0;
+    case WM_CAPTURECHANGED:
+        completingTap = false;
+        return 0;
     case WM_LBUTTONDBLCLK:
+        if (!tools && ready() && tap && tap->due && !paletteOpen && !handleAt(p)) {
+            completingTap = true;
+            origin = p;
+            SetCapture(h);
+            return 0;
+        }
+        [[fallthrough]];
     case WM_LBUTTONDOWN: {
+        commitTap();
         if (view == View::saving || (!tools && scene.paused))
             return 0;
-        if (view == View::ready && noticeUntil > now()) {
+        const auto covered = noticeBounds();
+        if ((tools && PtInRect(&covered, p)) || (view == View::ready && width(covered) > 0)) {
+            down = -1;
             noticeUntil = 0;
             paintBar();
             return 0;
@@ -1281,9 +1513,16 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             origin = eventScreen();
             return 0;
         }
+        if (dismissPalette()) {
+            ReleaseCapture();
+            return 0;
+        }
         edge = handleAt(p);
-        if (!edge && view == View::ready && scene.ink.active == Tool::pointer)
-            edge = 16;
+        if (!edge && ready()) {
+            origin = eventScreen();
+            tap = Tap{p, 0, scene.ink.active != Tool::pointer && scene.ink.active != Tool::lens};
+            return 0;
+        }
         if (edge) {
             origin = eventScreen();
             was = choice;
@@ -1328,6 +1567,16 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
+        if (completingTap) {
+            if (nearTap(p, origin))
+                return 0;
+            resumeDrag();
+        }
+        if (tap && !tap->due) {
+            if (nearTap(p, tap->at))
+                return 0;
+            dragTap();
+        }
         if (edge) {
             POINT q = eventScreen();
             int dx = q.x - origin.x, dy = q.y - origin.y;
@@ -1360,21 +1609,44 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_LBUTTONUP: {
+        const bool complete = std::exchange(completingTap, false);
         if (GetCapture() == h)
             ReleaseCapture();
+        if (complete) {
+            // Wait for the second release so it cannot fall through to the
+            // underlying application or become a click in the new recording.
+            if (!ready())
+                return 0;
+            if (nearTap(p, origin) && !handleAt(p)) {
+                tap.reset();
+                action(wantVideo ? Cmd::record : Cmd::png);
+                return 0;
+            }
+            resumeDrag();
+        }
         if (tools) {
             int wasDown = std::exchange(down, -1);
             if (wasDown > 0 && wasDown == hit(p))
-                action(items[wasDown].id);
+                action(items[wasDown].id, items[wasDown].sample);
             return 0;
         }
         if (view == View::selection) {
             POINT q = eventScreen();
             if (abs(q.x - origin.x) < u(4) && abs(q.y - origin.y) < u(4))
                 drag = false;
+            const bool snapped = !drag;
             choose(q);
             confirm();
+            if (snapped && ready())
+                tap = Tap{{}, now() + Tick(GetDoubleClickTime()) * second / 1000};
             return 0;
+        }
+        if (tap && !tap->due) {
+            if (nearTap(p, tap->at)) {
+                tap->due = now() + Tick(GetDoubleClickTime()) * second / 1000;
+                return 0;
+            }
+            dragTap();
         }
         if (scene.paused)
             return 0;

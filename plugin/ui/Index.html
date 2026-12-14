@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob: https://clips.cueframe.invalid https://drafts.cueframe.invalid; media-src data: blob: https://clips.cueframe.invalid https://drafts.cueframe.invalid; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
-<title>随讲 · CueFrame</title>
+<title>CueFrame</title>
 <link rel="stylesheet" href="gate.css">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -21,12 +21,12 @@
   <symbol id="cf-speaker" viewBox="0 0 16 16"><path d="M7.5 2 4 5.5H1.5v5H4L7.5 14zM10 5.5q2.5 2.5 0 5M12 3.5Q17 8 12 12.5"/></symbol>
   <symbol id="cf-mute" viewBox="0 0 16 16"><path d="M7.5 2 4 5.5H1.5v5H4L7.5 14zM10.5 6l4 4m-4 0 4-4"/></symbol>
 </svg>
-<div id="bubble" hidden><div id="drag" aria-label="拖动随讲"></div></div>
+<div id="bubble" hidden><div id="drag" aria-label="拖动 CueFrame"></div></div>
 <main id="studio">
   <header id="titlebar">
     <span id="backBtn"></span>
     <svg class="logo" aria-hidden="true"><use href="#cf-mark"/></svg>
-    <h1>随讲</h1><span class="brand">CueFrame</span><span id="session" hidden></span>
+    <h1>CueFrame</h1><span id="session" hidden></span>
     <div class="spacer"></div>
     <span id="historyBtn"></span><span id="settingsBtn"></span><span id="compactBtn"></span>
     <i class="divider native"></i><span id="minBtn"></span><span id="exitBtn"></span>
@@ -84,7 +84,7 @@
         <h2 class="section-title" data-icon="wave">麦克风<div class="spacer"></div><span id="refresh"></span></h2>
         <div class="setting"><div>输入设备</div><div id="deviceSlot" class="value"></div></div>
         <div class="setting"><div>增益</div><div id="gainSlot" class="value"></div></div>
-        <div class="setting"><label for="enhance">人声增强</label><div class="value"><span id="enhance"></span></div></div>
+        <div class="setting"><label for="enhance">人声增强</label><div class="value channel"><span id="enhance"></span></div></div>
         <div class="inset"><span id="permission" hidden></span></div>
       </div>
       <div class="properties">
@@ -96,8 +96,8 @@
       <div class="properties">
         <h2 class="section-title" data-icon="inspect">采集</h2>
         <div class="setting"><div>最长边</div><div id="maxEdgeSlot" class="value"></div></div>
-        <div class="setting"><label for="follow">跟随选中窗口</label><div class="value"><span id="follow"></span></div></div>
-        <div class="setting"><div>录入内容</div><div class="value" id="cursorSlot"></div></div>
+        <div class="setting"><label for="follow">跟随选中窗口</label><div class="value channel"><span id="follow"></span></div></div>
+        <div class="setting"><label for="cursor">录制鼠标指针</label><div class="value channel"><span id="cursor"></span></div></div>
       </div>
       <div class="properties">
         <h2 class="section-title" data-icon="folder">本地素材</h2>
@@ -105,7 +105,7 @@
       </div>
     </div>
     <div id="keyTab" class="pane" hidden>
-      <div class="properties"><h2 class="section-title" data-icon="shortcuts"><span id="keyScope">随讲运行时</span></h2><div id="idleKeys"></div></div>
+      <div class="properties"><h2 class="section-title" data-icon="shortcuts"><span id="keyScope">CueFrame 运行时</span></h2><div id="idleKeys"></div></div>
       <div class="properties"><h2 class="section-title" data-icon="timeline">录制中</h2><div id="activeKeys"></div></div>
     </div>
   </section>

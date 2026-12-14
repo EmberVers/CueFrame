@@ -7,6 +7,7 @@ namespace cf {
 json Report::describe() const {
     return {{"file", utf8(file.native())},
             {"warning", error},
+            {"targetClosed", targetClosed},
             {"frames", frames},
             {"skipped", skipped},
             {"w", w},
@@ -36,6 +37,7 @@ void Timeline::flush(Tick until) {
             system->read(wall, b);
         auto level = mixer.process(a, b, pcm);
         report.peak = max(report.peak, level.peak);
+        // Silence is valid content. This signal belongs to live feedback, not file errors.
         if (!level.silent)
             report.heard = true;
         quiet = level.silent ? quiet + Tick(count) : 0;
@@ -83,10 +85,14 @@ void Timeline::finish() {
     }
     movie.close();
 }
-void Recorder::start(Scene& state, Settings s, fs::path output) {
+void Recorder::start(Scene& state, Settings s, fs::path output, OpenAudio openAudio) {
     if (worker.joinable())
         throw std::runtime_error("已有录制任务");
-    worker = std::jthread([this, &state, s, output](std::stop_token stop) {
+    if (!openAudio)
+        openAudio = [](const string& id, bool system) -> std::unique_ptr<Sound> {
+            return std::make_unique<AudioDevice>(id, system);
+        };
+    worker = std::jthread([this, &state, s, output, openAudio](std::stop_token stop) {
         auto hr = RoInitialize(RO_INIT_MULTITHREADED);
         timeBeginPeriod(1);
         auto part = output;
@@ -107,9 +113,9 @@ void Recorder::start(Scene& state, Settings s, fs::path output) {
             std::shared_ptr<Surface> savedStill;
             std::unique_ptr<Sound> mic, loop;
             if (s.mic)
-                mic = std::make_unique<AudioDevice>(s.device, false);
+                mic = openAudio(s.device, false);
             if (s.system)
-                loop = std::make_unique<AudioDevice>("", true);
+                loop = openAudio("", true);
             Timeline timeline(s, part, width(area), height(area), mic.get(), loop.get(), report, meter);
             std::array<std::shared_ptr<Surface>, 3> pool;
             for (auto& p : pool)
@@ -133,6 +139,14 @@ void Recorder::start(Scene& state, Settings s, fs::path output) {
                         pause = state.paused;
                         base = state.still;
                         ink = state.ink;
+                    }
+                    // A closed source ends an existing clip normally, including while
+                    // minimized. Frozen narration can outlive its source window.
+                    if (hwnd && !base && !IsWindow(hwnd)) {
+                        if (!report.frames)
+                            throw std::runtime_error("目标窗口已关闭，无法开始录制");
+                        report.targetClosed = true;
+                        break;
                     }
                     if (pause) {
                         if (!wasPaused) {
@@ -186,14 +200,22 @@ void Recorder::start(Scene& state, Settings s, fs::path output) {
                                 }
                                 wall = t;
                             }
-                            if (!IsWindow(hwnd))
-                                throw std::runtime_error("目标窗口已关闭，录制已结束");
                             if (!windowBox(hwnd, bounds) || !MonitorFromRect(&bounds, MONITOR_DEFAULTTONULL)) {
                                 std::lock_guard hold(state.lock);
                                 state.paused = true;
                                 continue;
                             }
-                            if (!window->next(*fresh)) {
+                            bool gotFrame;
+                            try {
+                                gotFrame = window->next(*fresh);
+                            } catch (const std::exception&) {
+                                // The window may disappear between IsWindow and the WGC read.
+                                if (!report.frames || IsWindow(hwnd))
+                                    throw;
+                                report.targetClosed = true;
+                                break;
+                            }
+                            if (!gotFrame) {
                                 {
                                     std::lock_guard hold(state.lock);
                                     base = state.latest;
@@ -253,8 +275,6 @@ void Recorder::start(Scene& state, Settings s, fs::path output) {
             if (report.frames) {
                 fs::rename(part, output);
                 report.file = output;
-                if (s.mic && !report.heard && report.error.empty())
-                    report.error = "整段录制未检测到明显的麦克风输入，请先试听。";
             } else {
                 std::error_code ec;
                 fs::remove(part, ec);

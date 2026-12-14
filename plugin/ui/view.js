@@ -53,7 +53,7 @@ const CueView = (() => {
       button.destroy?.();
       button.title=button.getAttribute('aria-label');
     }
-    $('bubble').append(Gate.ToolBar({label:'随讲气泡',floating:true,items:[$('drag'),video,shot,null,expand]}));
+    $('bubble').append(Gate.ToolBar({label:'CueFrame 气泡',floating:true,items:[$('drag'),video,shot,null,expand]}));
     textButton('checkMic','试听','play');
     textButton('rawPlay','原声','play');
     textButton('processedPlay','处理后','play');
@@ -69,7 +69,7 @@ const CueView = (() => {
     const keep=action('keepBtn','保存','save');
     const pin=action('pinBtn','固定保存','cf-pin');
     $('previewTools').append(Gate.ToolBar({label:'素材操作',items:[keep,pin],trailing:[copy,retry,discard]}));
-    textButton('deliver','复制给 Codex','copy','primary');
+    textButton('deliver','复制 PNG','copy','primary');
     textButton('retryDraft','加入当前草稿','add','primary');
     textButton('abandon','返回面板','back');
     const toast=Gate.Toast({floating:true});

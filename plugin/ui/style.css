@@ -17,11 +17,10 @@ body::-webkit-scrollbar-thumb{background:var(--border);border-radius:var(--contr
   padding-inline:var(--panel-inset) var(--space);touch-action:none}
 #titlebar:has(#backBtn:not([hidden])){padding-inline-start:var(--space)}
 #titlebar h1{margin:0 0 0 var(--space);font:var(--font-brand);color:var(--ink-strong);white-space:nowrap;letter-spacing:var(--nav-label-spacing)}
-.brand{font:var(--font-title);color:var(--ink-subtle);margin-inline-start:var(--space)}
 #session{font:var(--font-key);color:var(--signal);margin-inline-start:var(--space)}
-#titlebar:has(#session:not([hidden])) .brand{display:none}
 .divider{height:var(--icon-size);width:var(--rule-width);background:var(--border);margin-inline:var(--space)}
 #notice,#reviewNote{background:var(--signal-low);color:var(--danger);font:var(--font-caption);padding:var(--gap) var(--panel-inset);overflow-wrap:anywhere}
+#reviewNote:not(.fault){background:var(--chrome);color:var(--ink-subtle)}
 .dot-field{
   background-color:var(--view-background);
   background-image:radial-gradient(circle,var(--grid-dot) var(--grid-point),transparent var(--rule-width));
@@ -138,9 +137,7 @@ body:not(.watching) #restoreVideo{display:none}
 .grip,#drag{width:var(--panel-inset);height:var(--field-height);cursor:move;touch-action:none;display:grid;place-items:center}
 #drag:before{content:'';display:block;width:var(--gap);height:var(--panel-inset);background:radial-gradient(circle,var(--icon-muted) var(--rule-width),transparent var(--rule-width)) center/var(--space) var(--space)}
 @media(max-width:390px){
-  .brand{display:none}
   .setting .value,.key-field{padding-inline:var(--gap)}
-  #keyTab .setting{grid-template-columns:minmax(0,1fr) minmax(0,2.4fr)}
   #micRow{column-gap:0}
 }
 @media(max-width:350px){

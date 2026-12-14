@@ -53,6 +53,7 @@ class Overlay {
         laser,
         lens,
         color,
+        chooseColor,
         undo,
         erase,
         freeze,
@@ -74,6 +75,7 @@ class Overlay {
         RECT box;
         wstring tip;
         wstring text;
+        int sample = -1;
     };
     struct Candidate {
         HWND hwnd;
@@ -90,6 +92,21 @@ class Overlay {
     std::unique_ptr<Recorder> recorder;
     vector<Candidate> windows;
     vector<Item> items;
+    vector<int> dividers;
+    bool paletteOpen = false;
+    // In the prepared selection a click can still become a double click. Keep
+    // it out of the ink history until a drag, another action or the timeout.
+    struct Tap {
+        POINT at;
+        Tick due = 0;
+        bool mark = false;
+    };
+    std::optional<Tap> tap;
+    bool completingTap = false;
+    bool nearTap(POINT p, POINT start) const;
+    void commitTap();
+    void dragTap();
+    void resumeDrag();
     bool drag = false, wantVideo = true, follow = false, closing = false, customBar = false;
     bool frozenStart = false, visibleBoard = true, parkedSelection = false;
     int edge = 0, hover = -1, down = -1, ticks = 0, swatch = 0;
@@ -110,6 +127,8 @@ class Overlay {
     void confirm();
     void selectAgain();
     void layout();
+    bool dismissPalette();
+    RECT noticeBounds() const;
     void paintBar();
     void paintBoard();
     void changeTool(Tool t);
@@ -117,7 +136,9 @@ class Overlay {
     void cursorPos(POINT local);
     void track();
     void handleKey(int key);
-    void action(Cmd command);
+    void action(Cmd command, int sample = -1);
+    wstring tooltip(const Item& item) const;
+    wstring hintText;
     void finish(Result result);
     void notify(string text);
     void hotkeys(bool on);

@@ -116,8 +116,9 @@ inline void nativeWindowTest(const fs::path& dir, json& info) {
     capture.stop();
     capture.join();
     info = capture.report.describe();
-    require(capture.report.error == "目标窗口已关闭，录制已结束" && capture.report.frames > 30,
-            "native capture failed");
+    require(capture.report.targetClosed && capture.report.error.empty() && capture.report.frames > 30 &&
+                fs::is_regular_file(capture.report.file) && info["warning"] == "" && info["targetClosed"] == true,
+            "closing the recorded window must finalize a usable movie without an error");
 }
 } // namespace cf
 
@@ -241,11 +242,6 @@ inline void checkSurfaceExclusion(json& doc) {
         DeleteObject(redBrush);
         ReleaseDC(selection.root, panel);
         GdiFlush();
-        SelectionShade shade;
-        shade.showBehind(selection.root, tile);
-        require(IsWindowVisible(shade.handle()), "no backdrop");
-        DwmFlush();
-        DwmFlush();
         auto sample = [&]() {
             for (int y = 20; y < 28; ++y)
                 for (int x = 20; x < 28; ++x)
@@ -253,7 +249,30 @@ inline void checkSurfaceExclusion(json& doc) {
                             "unexpected window or non-transparent backdrop over the test tile");
             patch.grab(rect(tile.left + 20, tile.top + 20, 8, 8));
         };
-        sample();
+        // DwmFlush can return while the captured desktop still contains the
+        // previous green tile. Establish a red/green baseline before tinting,
+        // then wait only for a frame change. Keep all pixel checks exact.
+        auto waitForFrame = [&](const char* stage, auto changed) {
+            auto started = now();
+            do {
+                DwmFlush();
+                sample();
+                const auto outside = patch.pixels[25] & 0xffffff, inside = patch.pixels[30] & 0xffffff;
+                doc["presentation"][stage] = {
+                    {"outside", outside}, {"inside", inside}, {"elapsedMs", (now() - started) * 1000 / second}};
+                if (changed(outside, inside))
+                    return;
+                Sleep(8);
+            } while (now() - started < second);
+            throw std::runtime_error(string("fixture frame not presented: ") + stage);
+        };
+        waitForFrame("baseline", [](auto a, auto b) { return a == 0x21ac65 && b == 0xe7402a; });
+        SelectionShade shade;
+        shade.showBehind(selection.root, tile);
+        require(IsWindowVisible(shade.handle()), "no backdrop");
+        DwmFlush();
+        DwmFlush();
+        waitForFrame("tint", [](auto a, auto) { return a != 0x21ac65; });
         auto outside = patch.pixels[25] & 0xffffff, inside = patch.pixels[30] & 0xffffff;
         doc["shade"] = {{"outside", outside}, {"inside", inside}};
         require(inside == 0xe7402a, "the selected area was dimmed");
@@ -262,7 +281,8 @@ inline void checkSurfaceExclusion(json& doc) {
         shade.reset();
         DwmFlush();
         DwmFlush();
-        sample();
+        waitForFrame("restore", [outside](auto a, auto) { return a != outside; });
+        require((patch.pixels[30] & 0xffffff) == 0xe7402a, "selection changed during backdrop release");
         doc["shade"]["restored"] = patch.pixels[25] & 0xffffff;
         require((patch.pixels[25] & 0xffffff) == 0x21ac65, "backdrop lingered after release");
     }

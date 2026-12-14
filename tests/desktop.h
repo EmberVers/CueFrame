@@ -8,6 +8,51 @@ namespace cf {
 // No user desktop. This test creates an isolated Win32 desktop before any COM
 // or UI objects. No mouse/keyboard injection and no real audio endpoints.
 struct Harness {
+    static void checkRecordingAudio(const fs::path& dir, json& doc) {
+        struct Silence final : Sound {
+            void read(Tick, std::span<float> out) override { std::fill(out.begin(), out.end(), 0.f); }
+        };
+        // Run the actual capture, mix and finalization code on a fixed test image.
+        auto open = [](const string& id, bool system) -> std::unique_ptr<Sound> {
+            if (id == "missing")
+                throw std::runtime_error("fixture device unavailable");
+            if (system)
+                return std::make_unique<QuietSine>();
+            return std::make_unique<Silence>();
+        };
+        Scene scene;
+        scene.area = rect(0, 0, 320, 180);
+        scene.still = std::make_shared<Surface>(320, 180);
+        std::fill_n(scene.still->pixels, 320 * 180, 0xff192854);
+        for (const string kind : {"quiet", "mixed", "system", "missing"}) {
+            Settings cfg;
+            cfg.device = kind;
+            cfg.cursor = false;
+            cfg.fps = 15;
+            cfg.mic = kind != "system";
+            cfg.system = kind == "mixed" || kind == "system";
+            Recorder take;
+            auto file = dir / (wide(token()) + L".mp4");
+            take.start(scene, cfg, file, open);
+            const auto target = kind == "quiet" ? second * 9 / 2 : second / 2;
+            auto timeout = now() + second * 10;
+            while (!take.meter.finished && take.meter.elapsed < target && now() < timeout)
+                Sleep(5);
+            take.stop();
+            take.join();
+            auto& r = take.report;
+            doc["sound"][kind] = r.describe();
+            if (kind == "missing") {
+                require(r.error == "fixture device unavailable" && r.file.empty() && !fs::exists(file),
+                        "real device errors must still reach the user");
+                continue;
+            }
+            require(r.error.empty() && r.file == file && r.duration >= target && !r.heard,
+                    "silent microphone produced a recording error");
+            require((r.peak > .001f) == cfg.system, "loopback did not remain independent of mic silence");
+            require(take.meter.silent == (kind == "quiet"), "silent meter timeout changed");
+        }
+    }
     static void smoke(const fs::path& dir, json& doc) {
         bool called = false;
         Result r;
@@ -59,15 +104,56 @@ struct Harness {
                 "return from picker did not restore bubble");
         require(open(), "could not reopen from the bubble");
         ShowWindow(host, SW_HIDE);
-        auto click = [](Overlay& picker, Overlay::Cmd cmd) {
-            auto it = std::find_if(picker.items.begin(), picker.items.end(), [&](auto& v) { return v.id == cmd; });
+        auto click = [](Overlay& picker, Overlay::Cmd cmd, int sample = -1, bool covered = false) {
+            auto it = std::find_if(picker.items.begin(), picker.items.end(),
+                                   [&](auto& v) { return v.id == cmd && (sample < 0 || v.sample == sample); });
             require(it != picker.items.end(), "missing toolbar action");
             auto bounds = it->box;
             POINT p{(bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2};
             int id = picker.hit(p);
-            require(id >= 0 && picker.items[id].id == cmd, "toolbar hit mismatch");
+            if (covered)
+                require(id < 0, "an obscured button was still clickable");
+            else
+                require(id >= 0 && picker.items[id].id == cmd && (sample < 0 || picker.items[id].sample == sample),
+                        "toolbar hit mismatch");
             SendMessageW(picker.bar, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(p.x, p.y));
             SendMessageW(picker.bar, WM_LBUTTONUP, 0, MAKELPARAM(p.x, p.y));
+        };
+        auto colors = [&](Overlay& picker, const wchar_t* filename) {
+            using Cmd = Overlay::Cmd;
+            const auto active = picker.scene.ink.active;
+            const auto color = picker.swatch;
+            const auto area = picker.choice, bar = picker.barRect;
+            auto primary = [&]() {
+                auto cmd = !picker.ready() ? Cmd::stop : picker.wantVideo ? Cmd::record : Cmd::png;
+                auto button =
+                    std::find_if(picker.items.begin(), picker.items.end(), [&](auto& v) { return v.id == cmd; });
+                require(button != picker.items.end(), "palette lost the primary action");
+                return button->box;
+            };
+            const auto before = primary();
+            click(picker, Cmd::color);
+            auto after = primary();
+            require(picker.paletteOpen && EqualRect(&bar, &picker.barRect) && EqualRect(&before, &after) &&
+                        EqualRect(&area, &picker.choice),
+                    "palette moved toolbar, primary button or selection");
+            require(std::count_if(picker.items.begin(), picker.items.end(),
+                                  [](const auto& v) { return v.id == Cmd::chooseColor; }) == 7,
+                    "palette incomplete");
+            picker.strip.png(dir / filename);
+            SendMessageW(picker.rootWnd, WM_KEYDOWN, VK_ESCAPE, 1);
+            SendMessageW(picker.rootWnd, WM_KEYDOWN, VK_ESCAPE, (1LL << 30) | 1);
+            SendMessageW(picker.rootWnd, WM_KEYUP, VK_ESCAPE, 1);
+            require(!picker.paletteOpen && picker.running() && !picker.closing && picker.swatch == color,
+                    "Esc closed the selection or changed the ink");
+            click(picker, Cmd::color);
+            SendMessageW(picker.bar, WM_RBUTTONUP, 0, MAKELPARAM(24, 12));
+            require(!picker.paletteOpen && picker.scene.ink.active == active && EqualRect(&area, &picker.choice),
+                    "right-click on the palette changed the current tool or selection");
+            click(picker, Cmd::color);
+            click(picker, Cmd::chooseColor, 3);
+            require(!picker.paletteOpen && picker.swatch == 3 && picker.scene.ink.active == active,
+                    "ink choice lost");
         };
         auto select = [](Overlay& picker, POINT from, POINT to) {
             require(picker.selecting(), "picker was not waiting for a selection");
@@ -227,10 +313,22 @@ struct Harness {
             select(shot, {100, 100}, {468, 314});
             visibleReady(shot);
             click(shot, Overlay::Cmd::pen);
+            colors(shot, L"palette-shot.png");
             SendMessageW(shot.rootWnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(56, 90));
             SendMessageW(shot.rootWnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(185, 90));
             SendMessageW(shot.rootWnd, WM_LBUTTONUP, 0, MAKELPARAM(288, 90));
-            require(shot.scene.ink.strokes.size() == 1, "the pen did not draw");
+            require(shot.scene.ink.strokes.size() == 1 && shot.scene.ink.strokes.back().color == 0x549bff,
+                    "the pen did not draw in the selected color");
+            click(shot, Overlay::Cmd::color);
+            SendMessageW(shot.rootWnd, WM_RBUTTONUP, 0, MAKELPARAM(60, 60));
+            require(shot.ready() && !shot.paletteOpen && shot.scene.ink.active == Tool::pen &&
+                        shot.scene.ink.strokes.size() == 1,
+                    "dismissal discarded a marked-up selection");
+            SendMessageW(shot.bar, WM_RBUTTONUP, 0, 0);
+            SendMessageW(shot.rootWnd, WM_RBUTTONUP, 0, MAKELPARAM(60, 60));
+            require(shot.ready() && shot.scene.ink.strokes.size() == 1 && shot.scene.ink.active == Tool::pointer,
+                    "right-click cleared existing ink");
+            doc["rightClickPreservesInk"] = true;
             click(shot, Overlay::Cmd::png);
             require(image.error.empty() && !image.path.empty() && image.detail["w"] == 369 &&
                         image.detail["h"] == 215,
@@ -240,6 +338,66 @@ struct Harness {
             require(!shot.shade.handle(), "screenshot left the desktop dimmed");
             doc["annotated"] = true;
         }
+        auto confirmTwice = [](Overlay& picker, POINT q, bool firstWasSnap = false) {
+            if (!firstWasSnap) {
+                SendMessageW(picker.rootWnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(q.x, q.y));
+                SendMessageW(picker.rootWnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(q.x + 1, q.y));
+                SendMessageW(picker.rootWnd, WM_LBUTTONUP, 0, MAKELPARAM(q.x + 1, q.y));
+            }
+            SendMessageW(picker.rootWnd, WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(q.x, q.y));
+            require(picker.ready() && GetCapture() == picker.rootWnd, "completed before second release");
+            SendMessageW(picker.rootWnd, WM_LBUTTONUP, 0, MAKELPARAM(q.x, q.y + 1));
+        };
+        for (bool snapped : {false, true}) {
+            Result image;
+            auto imagePicker = owner.makeOverlay();
+            auto& shot = *imagePicker;
+            shot.sheet.resize(width(desktop()), height(desktop()));
+            std::fill_n(shot.sheet.pixels, size_t(shot.sheet.w) * shot.sheet.h, 0xff192854);
+            shot.begin(false, c, [&](Result value) { image = std::move(value); });
+            if (snapped) {
+                shot.windows.insert(shot.windows.begin(), {sample, {100, 100, 1000, 660}});
+                select(shot, {300, 300}, {300, 300});
+                require(shot.target == sample, "could not snap for double click");
+            } else {
+                select(shot, {100, 100}, {468, 314});
+                // A resize handle must not complete or paint. A single dot is
+                // still committed on changing tools, even without dragging.
+                confirmTwice(shot, {1, 45});
+                require(shot.ready() && image.path.empty(), "edge double click finished the capture");
+                auto at = MAKELPARAM(98, 72);
+                SendMessageW(shot.rootWnd, WM_LBUTTONDOWN, MK_LBUTTON, at);
+                SendMessageW(shot.rootWnd, WM_LBUTTONUP, 0, at);
+                click(shot, Overlay::Cmd::marker);
+                require(shot.scene.ink.strokes.size() == 1, "single click lost its ink");
+                for (bool move : {true, false}) {
+                    auto count = shot.scene.ink.strokes.size();
+                    SendMessageW(shot.rootWnd, WM_LBUTTONDOWN, MK_LBUTTON, at);
+                    SendMessageW(shot.rootWnd, WM_LBUTTONUP, 0, at);
+                    SendMessageW(shot.rootWnd, WM_LBUTTONDBLCLK, MK_LBUTTON, at);
+                    if (move)
+                        SendMessageW(shot.rootWnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(128, 90));
+                    SendMessageW(shot.rootWnd, WM_LBUTTONUP, 0, MAKELPARAM(198, 100));
+                    require(shot.ready() && shot.scene.ink.strokes.size() == count + 2 &&
+                                shot.scene.ink.strokes[count].points.size() == 1 &&
+                                shot.scene.ink.strokes.back().points.front().x == 98 &&
+                                shot.scene.ink.strokes.back().points.back().x == 198,
+                            "click and drag consumed ink");
+                }
+                doc["clickThenDrag"] = true;
+                shot.scene.ink.strokes.resize(500);
+            }
+            Surface expected;
+            compose(expected, *shot.scene.still, shot.scene.ink, now(), false);
+            const auto reference = dir / L"before-double-click.png";
+            expected.png(reference);
+            confirmTwice(shot, snapped ? POINT{200, 200} : POINT{236, 147}, snapped);
+            require(!shot.running() && !shot.shade.handle() && image.error.empty() && isDraft(image.path),
+                    "double click did not close the selection and export a screenshot");
+            require(readFile(reference) == readFile(image.path), "double click changed the exported pixels");
+            discard(image.path);
+        }
+        doc["doubleClick"] = "fixed area, full ink history, click jitter, edge, snapped window, second release";
         // A confirmed screenshot has a frozen image. Only the user's explicit
         // discard choice may release it; then honour the requested bubble mode.
         owner.overlay = owner.makeOverlay();
@@ -345,7 +503,7 @@ struct Harness {
                     o.config.fps == 60 && EqualRect(&o.choice, &shown),
                 "failed start lost the selection, options or ink");
         visibleReady(o);
-        click(o, Overlay::Cmd::undo);
+        click(o, Overlay::Cmd::undo, -1, true);
         require(o.scene.ink.strokes.size() == 1, "notice dismissal leaked a click");
         click(o, Overlay::Cmd::undo);
         require(o.scene.ink.strokes.empty(), "restored toolbar not operable");
@@ -371,6 +529,9 @@ struct Harness {
         require(o.config.mic && o.config.system, "recording options did not toggle");
         checkNumbers(o);
         o.strip.png(dir / L"ready.png");
+        colors(o, L"palette-ready.png");
+        click(o, Overlay::Cmd::color);
+        click(o, Overlay::Cmd::chooseColor, 0);
         o.layer.png(dir / L"ready-canvas.png");
         click(o, Overlay::Cmd::systemSound);
         click(o, Overlay::Cmd::microphone);
@@ -397,7 +558,9 @@ struct Harness {
         o.action(Overlay::Cmd::freeze);
         DestroyWindow(sample);
         sample = nullptr;
-        click(o, Overlay::Cmd::record);
+        confirmTwice(o, {204, 108});
+        require(o.recorder && o.scene.ink.strokes.empty(), "double click did not start video cleanly");
+        doc["doubleClickRecord"] = true;
         require(!o.shade.handle(), "backdrop not removed before recording");
         require(o.config.fps == 45 && !o.config.system && !o.config.mic, "pre-flight choices lost");
         auto started = now();
@@ -427,6 +590,18 @@ struct Harness {
                     o.action(Overlay::Cmd::box);
                     checkNumbers(o);
                     o.strip.png(dir / L"recording.png");
+                    colors(o, L"palette-live.png");
+                    o.notify("部分快捷键已被占用，可使用工具条");
+                    o.strip.png(dir / L"live-notice.png");
+                    for (const auto& item : o.items) {
+                        if (item.id == Overlay::Cmd::pause || item.id == Overlay::Cmd::stop ||
+                            item.id == Overlay::Cmd::freeze)
+                            require(o.hit({item.box.left + 1, item.box.top + 1}) >= 0,
+                                    "live notice obscured recording controls");
+                    }
+                    click(o, Overlay::Cmd::color, -1, true);
+                    require(!o.paletteOpen && !o.noticeUntil, "notice dismissal activated the covered palette");
+                    doc["noticeKeepsStop"] = true;
                     SendMessageW(o.rootWnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(140, 150));
                     SendMessageW(o.rootWnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(460, 280));
                     SendMessageW(o.rootWnd, WM_LBUTTONUP, 0, MAKELPARAM(460, 280));
@@ -438,6 +613,17 @@ struct Harness {
                     require(open() && state() == InstanceGate::paused && o.scene.paused && !IsWindowVisible(host),
                             "wake resumed paused video");
                     doc["recordingRestored"] = true;
+                    require(o.scene.ink.strokes.size() == 1 && o.scene.ink.strokes.front().color == 0x549bff,
+                            "wrong live ink");
+                    for (const auto& item : o.items) {
+                        if (item.id == Overlay::Cmd::color || item.id == Overlay::Cmd::erase ||
+                            item.id == Overlay::Cmd::freeze) {
+                            require(o.disabled(item.id) && o.hit({item.box.left + 1, item.box.top + 1}) < 0,
+                                    "inactive tool still interactive");
+                        }
+                    }
+                    o.strip.png(dir / L"paused.png");
+                    doc["palette"] = true;
                     o.action(Overlay::Cmd::erase);
                     o.action(Overlay::Cmd::freeze);
                     if (!o.scene.paused || !o.scene.still || o.scene.ink.strokes.size() != 1)
@@ -475,6 +661,7 @@ struct Harness {
         owner.overlay.reset();
         owner.routeKeys(Studio::KeyMode::offline);
         DestroyWindow(host);
+        checkRecordingAudio(dir, doc);
     }
 };
 } // namespace cf

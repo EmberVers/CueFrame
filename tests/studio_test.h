@@ -252,9 +252,10 @@ struct StudioProbe {
         script(s, L"document.getElementById('settingsBtn').click();document.querySelector('#prefTabs "
                   L"[aria-label=快捷键]').click()");
         snap(s, dir / L"actual-keys.png");
-        require(script(s, LR"(document.querySelector('#prefTabs [aria-label=快捷键]').getClientRects().length===1 &&
+        require(
+            script(s, LR"(document.querySelector('#prefTabs [aria-label=快捷键]').getClientRects().length===1 &&
                     document.querySelectorAll('#keyTab .key-row').length===6)") == true,
-                "shortcut preferences not reachable");
+            "shortcut preferences not reachable");
         script(s, LR"(document.querySelectorAll('#idleKeys button[aria-pressed]')[1].click())");
         delay(80);
         script(
@@ -309,8 +310,35 @@ struct StudioProbe {
         auto movie = readJson(dir / L"sync.json").at("file").get<string>();
         auto draft = clipName(true);
         fs::copy_file(wide(movie), draft);
-        s.display(draft);
+        // Check the same review surface for all three dispositions. A normal
+        // clip must also clear a diagnostic left by its predecessor.
+        s.display(draft, {{"warning", "fixture device error"}, {"skipped", 4}});
+        delay(230);
+        require(script(s, LR"(!document.querySelector('#reviewNote').hidden &&
+             document.querySelector('#reviewNote.fault')?.textContent==='fixture device error' &&
+             document.querySelector('#notice').hidden)") == true,
+                "missing or duplicate device warning");
+        s.display(draft, {{"warning", ""}, {"skipped", 2}});
+        delay(230);
+        require(script(s, LR"(!document.querySelector('#reviewNote').hidden &&
+             !document.querySelector('#reviewNote.fault') && document.querySelector('#reviewNote').textContent==='跳过 2 帧')") ==
+                    true,
+                "skip count should be neutral");
+        s.display(draft, {{"targetClosed", true}, {"warning", ""}});
+        delay(230);
+        require(
+            script(s,
+                   LR"(!document.querySelector('#reviewNote').hidden && document.querySelector('#notice').hidden &&
+             !document.querySelector('#reviewNote.fault') && document.querySelector('#reviewNote').textContent==='目标窗口已关闭，录制结束')") ==
+                true,
+            "closing the recorded window produced an error");
+        s.display(draft, {{"heard", false}, {"warning", ""}, {"skipped", 0}});
         delay(1250);
+        require(script(s, LR"(document.querySelector('#reviewNote').hidden &&
+             document.querySelector('#notice').hidden && !document.querySelector('#reviewNote').textContent)") ==
+                    true,
+                "a silent recording kept a warning");
+        doc["reviewNotices"] = true;
         doc["video"] = script(
             s,
             LR"((()=>{const v=document.querySelector("video"); return v?[v.readyState,v.videoWidth,v.videoHeight,v.duration,v.error?.message||""]:[]})())");

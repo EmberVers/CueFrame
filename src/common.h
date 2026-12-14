@@ -70,7 +70,6 @@ string readFile(const fs::path& path, size_t limit = 4 * 1024 * 1024);
 void writeFile(const fs::path& path, std::string_view s);
 json readJson(const fs::path& path);
 string base64(std::string_view bytes);
-bool copyText(HWND owner, const wstring& text);
 string message(const fs::path& file);
 void reveal(const fs::path& file);
 struct Settings {

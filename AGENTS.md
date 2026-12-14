@@ -7,7 +7,8 @@
 - Windows 桌面用 `src/main.cpp`、`src/studio.cpp`、`src/overlay.cpp`。快捷键在 `src/keys.cpp`，文件生命周期在 `src/storage.cpp`。
 - `src/tray.cpp` 管理通知区域图标。主窗口和气泡都使用 `WS_EX_TOOLWINDOW`。收起到托盘后保留快捷键，退出时移除图标。框选确认后的暗幕单独铺在工具条和画布后面，开始录制前撤掉，不能写进素材。
 - `src/instance.cpp` 负责跨版本启动互斥和窗口复用。`--cli status` 的 `window` 反映实际窗口状态。`--cli open bubble` 和 `cueframe_open` 的 `view=bubble` 共用找回逻辑。重复打开时，保留已选画面与笔迹，录制中只找回工具条。未确认可见之前不要回报打开成功。`src/controls.cpp` 给 CLI 和 MCP 共用。管理接口只处理用户授权的内容，删除校验预览清单，不碰草稿，批量操作默认跳过固定项和旧素材。
-- `src/recorder.cpp` 统一时间线，`src/audio.cpp` 负责 WASAPI 和试听，`src/media.cpp` 负责 Media Foundation，`src/window_capture.cpp` 只采目标窗口。`src/region_capture.cpp` 只在固定区域的录制流里过滤随讲自己的工具。禁止在产品窗口设置全局捕获排除，远程用户会看不见仍可点击的控件。
+- 截图模式在选区内部双击、Enter 和相机共用同一完成流程。录屏双击准备区开始，停止时等 MP4 封装完成。`src/studio.cpp` 先按保留期保存，再由 `src/clipboard.cpp` 复制。普通完成不弹出预览或保存确认，不向会话传递素材。历史里的“复制”同样不写入路径文本。仅显式“加入当前对话”可交付草稿。
+- `src/recorder.cpp` 统一时间线，`src/audio.cpp` 负责 WASAPI 和试听，`src/media.cpp` 负责 Media Foundation，`src/window_capture.cpp` 只采目标窗口。`src/region_capture.cpp` 只在固定区域的录制流里过滤 CueFrame 自己的工具。禁止在产品窗口设置全局捕获排除，远程用户会看不见仍可点击的控件。
 - `src/plugin.cpp` 的 stdio 服务和 WebView2 共用 `plugin/ui/Index.html`、`view.js`、`style.css` 和 `app.js`。`view.js` 负责控件组装，`app.js` 负责状态与消息。MCP Apps 的 ui/message 必须带 send=false，草稿能力不可用时退回复制。
 - 先变更 CMake 项目版本并构建，再同步 `plugin/plugin.json`。本地市场已指向此仓，提前改清单可能缓存旧二进制。发布升级后从开始菜单启动新版，核实单实例接管。禁止按进程名批量终止，不能打断录制或丢弃用户草稿。
 
@@ -24,7 +25,7 @@ node tools/sync-gate.mjs "$env:GATE_ROOT"
 
 ## 验证
 
-在 Dev 运行 `pwsh -File tools/build.ps1 -Checks`。准备合成输入用 `pwsh -File tests/speech.ps1`。依次运行 `build/Release/CueFrameChecks.exe` 的 --sync、--sync-sw、--sync60、--state、--overlay、--web、--audition、--window、--affinity 参数。每次等待退出并检查退出码和 `build/Release/check` 下对应报告。--overlay 在隔离桌面使用合成底图，--window 只捕获测试程序自己的 HWND，--affinity 用自有色块验证外部可见、录制过滤、底图变化和旧版全局排除的负对照，Windows 锁定或色块遮挡时保留失败结果，切勿绕过检查。禁止把用户桌面和麦克风用于自动测试。
+在 Dev 运行 `pwsh -File tools/build.ps1 -Checks`。准备合成输入用 `pwsh -File tests/speech.ps1`。依次运行 `build/Release/CueFrameChecks.exe` 的 --sync、--sync-sw、--sync60、--state、--overlay、--clipboard、--web、--audition、--window、--affinity 参数。每次等待退出并检查退出码和 `build/Release/check` 下对应报告。--overlay 在隔离桌面使用合成底图，--window 只捕获测试程序自己的 HWND，--affinity 用自有色块验证外部可见、录制过滤、底图变化和旧版全局排除的负对照，Windows 锁定或色块遮挡时保留失败结果，切勿绕过检查。禁止把用户桌面和麦克风用于自动测试。--clipboard 使用独立的 Shell IDataObject 验证 PNG、位图、文件列表和占用重试，不改用户剪贴板。
 
 - `python tests/measure_media.py` 验证解码后的帧与语音。只在测试环境暴露 FFmpeg，录制进程只需要系统 PATH。
 - 依次运行 `python tests/instances.py` 和 `python tests/control.py`。这两个测试在专用窗口类和隔离目录里验证并发启动、升级、会话转交、CLI/MCP 读写及清理。不允许用用户的真实历史和偏好做写入验收。

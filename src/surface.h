@@ -19,7 +19,6 @@ struct Surface {
     void crop(const Surface& src, RECT region);
     void grab(RECT screen);
     void png(const fs::path& file) const;
-    bool clipboard(HWND owner) const;
     ~Surface() { release(); }
 };
 enum class Tool { pointer, pen, arrow, box, laser, lens, marker };

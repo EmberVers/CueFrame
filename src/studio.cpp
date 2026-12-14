@@ -70,10 +70,10 @@ void Studio::error(const string& e) {
     if (web)
         send({{"event", "error"}, {"error", e}});
     else
-        MessageBoxW(hwnd, wide(e).c_str(), L"随讲", MB_ICONWARNING);
+        MessageBoxW(hwnd, wide(e).c_str(), L"CueFrame", MB_ICONWARNING);
 }
 void Studio::setupFailure(const string& e) {
-    MessageBoxW(hwnd, wide(e).c_str(), L"随讲 · 需要 Windows 运行组件", MB_ICONERROR);
+    MessageBoxW(hwnd, wide(e).c_str(), L"CueFrame · 需要 Windows 运行组件", MB_ICONERROR);
     PostMessageW(hwnd, exitNow, 0, 0);
 }
 void Studio::save() {
@@ -170,9 +170,56 @@ void Studio::history(const string& changed) {
     }
     send({{"event", "history"}, {"items", list}, {"changed", changed}, {"days", retentionDays()}});
 }
+void Studio::completeCopy() {
+    // A clipboard capture never authorizes sending media to a panel. Finish the
+    // outstanding request without publishing a filename, prompt or selection.
+    if (!ticket.empty()) {
+        if (!draftDone) {
+            try {
+                closePanel(ticket);
+            } catch (...) {
+                // The data is already on the clipboard. Do not trigger another copy.
+            }
+        }
+        KillTimer(hwnd, 3);
+        ticket.clear();
+        draftDone = false;
+        readyName.clear();
+        SetWindowTextW(hwnd, L"CueFrame");
+    }
+    current.clear();
+    send({{"event", "copied"}});
+    routeKeys(KeyMode::normal);
+    // Keep the original application ready for Ctrl+V. Restore only a bubble
+    // that was already visible. A tray shortcut stays in the tray.
+    if (!compact && trayActive)
+        hideToTray();
+    if (!tucked) {
+        if (controller)
+            controller->put_IsVisible(TRUE);
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
+}
 void Studio::endCapture() {
     overlay.reset();
     bool recorded = result && !result->path.empty();
+    if (recorded) {
+        try {
+            // Move once, before advertising the stable filename to Explorer.
+            result->path = keep(result->path, false);
+            clipboard.copy(hwnd, result->path);
+        } catch (const std::exception& e) {
+            if (!result->error.empty())
+                result->error += " · ";
+            result->error += e.what();
+        }
+        if (result->error.empty()) {
+            result.reset();
+            reopening = requestBubble = false;
+            completeCopy();
+            return;
+        }
+    }
     if (tucked && !recorded && !reopening && (!result || result->error.empty())) {
         // Esc after a global shortcut should return to the notification area.
         routeKeys(KeyMode::normal);
@@ -187,9 +234,12 @@ void Studio::endCapture() {
         controller->put_IsVisible(TRUE);
     ShowWindow(hwnd, SW_SHOW);
     SetForegroundWindow(hwnd);
-    if (recorded)
+    if (recorded) {
+        // A usable recording has one place for diagnostics, inside the preview.
+        if (!result->error.empty())
+            result->detail["warning"] = result->error;
         display(result->path, result->detail);
-    if (result && !result->error.empty())
+    } else if (result && !result->error.empty())
         error(result->error);
     result.reset();
     if (std::exchange(reopening, false)) {
@@ -227,8 +277,8 @@ void Studio::receive(const json& j) {
             fitVideo(value);
         return;
     }
-    if (waitingAck && action != "copy" && action != "pasteImage" && action != "minimize" && action != "drag" &&
-        action != "close" && action != "reveal")
+    if (waitingAck && action != "copy" && action != "minimize" && action != "drag" && action != "close" &&
+        action != "reveal")
         return;
     if (action == "ready") {
         webReady = true;
@@ -328,8 +378,8 @@ void Studio::receive(const json& j) {
             display(p);
         else
             throw std::runtime_error("素材已被移走");
-    } else if (action == "reveal" || action == "copy" || action == "pasteImage" || action == "deliver" ||
-               action == "keep" || action == "discard" || action == "pin") {
+    } else if (action == "reveal" || action == "copy" || action == "deliver" || action == "keep" ||
+               action == "discard" || action == "pin") {
         if ((!isClip(current) && !isDraft(current)) || utf8(current.filename().native()) != j.value("name", ""))
             throw std::runtime_error("请先打开要使用的素材");
         if (action == "discard") {
@@ -354,26 +404,12 @@ void Studio::receive(const json& j) {
         if (action == "reveal" && isClip(current))
             reveal(current);
         if (action == "copy") {
-            if (!copyText(hwnd, wide(message(current))))
-                throw std::runtime_error("剪贴板被占用，请再试一次");
-            send({{"event", "toast"}, {"text", "已复制。到目标对话粘贴即可。"}});
-        }
-        if (action == "pasteImage" && current.extension() == L".png") {
-            Gdiplus::Bitmap bmp(current.c_str());
-            if (bmp.GetLastStatus() != Gdiplus::Ok)
-                throw std::runtime_error("无法读取图片");
-            Surface s(bmp.GetWidth(), bmp.GetHeight());
-            {
-                Gdiplus::Graphics g(s.dc);
-                g.DrawImage(&bmp, 0, 0, s.w, s.h);
-            }
-            if (!s.clipboard(hwnd))
-                throw std::runtime_error("无法复制图片，请重试");
-            send({{"event", "toast"}, {"text", "图片已复制"}});
+            clipboard.copy(hwnd, current);
+            send({{"event", "toast"}, {"text", current.extension() == L".png" ? "已复制 PNG" : "已复制 MP4"}});
         }
         if (action == "deliver") {
             if (ticket.empty() || waitingAck || draftDone)
-                throw std::runtime_error("这次请求已处理，请从对话重新打开随讲");
+                throw std::runtime_error("这次请求已处理，请从对话重新打开 CueFrame");
             publishSelection(ticket, current);
             waitingAck = true;
             waitingSince = now();
@@ -470,7 +506,7 @@ HRESULT Studio::attach(ICoreWebView2Controller* instance) {
 }
 void Studio::launchWeb() {
     if (!fs::exists(root() / L"ui" / L"Index.html"))
-        throw std::runtime_error("缺少界面文件，请解压完整的随讲插件目录");
+        throw std::runtime_error("缺少界面文件，请解压完整的 CueFrame 插件目录");
     auto hr = CreateCoreWebView2EnvironmentWithOptions(
         nullptr, (data() / L"WebView").c_str(), nullptr,
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>([this](HRESULT status,
@@ -483,8 +519,8 @@ void Studio::launchWeb() {
                 hwnd, Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
                           [this](HRESULT status, ICoreWebView2Controller* control) {
                               try {
-                                  check(status, "无法创建随讲界面");
-                                  check(attach(control), "无法加载随讲界面");
+                                  check(status, "无法创建 CueFrame 界面");
+                                  check(attach(control), "无法加载 CueFrame 界面");
                               } catch (const std::exception& e) {
                                   setupFailure(e.what());
                               }
@@ -493,7 +529,7 @@ void Studio::launchWeb() {
                           .Get());
         }).Get());
     if (FAILED(hr)) {
-        if (MessageBoxW(hwnd, L"随讲需要 Microsoft Edge WebView2 Runtime 显示面板。前往微软官方下载页？",
+        if (MessageBoxW(hwnd, L"CueFrame 需要 Microsoft Edge WebView2 Runtime 显示面板。前往微软官方下载页？",
                         L"缺少 WebView2", MB_YESNO | MB_ICONINFORMATION) == IDYES)
             ShellExecuteW(nullptr, L"open", L"https://developer.microsoft.com/microsoft-edge/webview2/", nullptr,
                           nullptr, SW_SHOW);
@@ -792,7 +828,7 @@ bool Studio::activate(const string& id, bool asBubble) {
     mode = next;
     config = prefs;
     if (hwnd) {
-        SetWindowTextW(hwnd, (L"随讲 · CueFrame   /   " + wide(ticket.substr(0, 4))).c_str());
+        SetWindowTextW(hwnd, (L"CueFrame   /   " + wide(ticket.substr(0, 4))).c_str());
         SetTimer(hwnd, 3, 1400, nullptr);
         if (webReady)
             receive({{"action", "ready"}});
@@ -824,7 +860,7 @@ int Studio::run(string id, bool asBubble) {
     auto wa = workArea(rect(cursor.x, cursor.y, 1, 1));
     auto dpi = GetDpiForSystem();
     int w = min(width(wa), MulDiv(424, dpi, 96)), h = min(height(wa), MulDiv(462, dpi, 96));
-    wstring caption = L"随讲 · CueFrame";
+    wstring caption = L"CueFrame";
     if (!ticket.empty())
         caption += L"   /   " + wide(ticket.substr(0, 4));
     hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, caption.c_str(), frameStyle,
@@ -993,7 +1029,7 @@ void Studio::syncTicket() {
         if (state != "closed")
             closePanel(ticket);
         ticket.clear();
-        SetWindowTextW(hwnd, L"随讲 · CueFrame");
+        SetWindowTextW(hwnd, L"CueFrame");
         send({{"event", "detached"}, {"timeout", timedOut}});
     }
 }

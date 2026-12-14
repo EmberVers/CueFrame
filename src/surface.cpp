@@ -80,21 +80,6 @@ void Surface::png(const fs::path& p) const {
     if (bmp.Save(p.c_str(), &encoder) != gd::Ok)
         throw std::runtime_error("无法保存截图");
 }
-bool Surface::clipboard(HWND hwnd) const {
-    auto copy = static_cast<HBITMAP>(CopyImage(bitmap, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION));
-    if (!copy)
-        return false;
-    if (!OpenClipboard(hwnd)) {
-        DeleteObject(copy);
-        return false;
-    }
-    EmptyClipboard();
-    bool ok = SetClipboardData(CF_BITMAP, copy) != nullptr;
-    CloseClipboard();
-    if (!ok)
-        DeleteObject(copy);
-    return ok;
-}
 void rounded(gd::Graphics& g, gd::Brush& brush, float x, float y, float w, float h, float r) {
     gd::GraphicsPath p;
     float d = std::min({w, h, r * 2});

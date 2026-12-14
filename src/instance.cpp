@@ -366,7 +366,7 @@ bool InstanceGate::enter(const string& ticket, uint64_t build, bool asBubble) {
     owner = status == WAIT_OBJECT_0 || status == WAIT_ABANDONED;
     if (!owner) {
         if (status != WAIT_TIMEOUT)
-            throw std::runtime_error("无法协调随讲窗口");
+            throw std::runtime_error("无法协调 CueFrame 窗口");
         busy(ticket);
         return false;
     }
@@ -391,7 +391,7 @@ bool InstanceGate::enter(const string& ticket, uint64_t build, bool asBubble) {
 }
 void InstanceGate::ready(HWND window, uint64_t build) {
     if (!SetPropW(window, buildKey, reinterpret_cast<HANDLE>(build)))
-        throw std::runtime_error("无法标记随讲窗口版本");
+        throw std::runtime_error("无法标记 CueFrame 窗口版本");
     release();
 }
 } // namespace cf

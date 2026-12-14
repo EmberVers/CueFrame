@@ -61,7 +61,15 @@ def inspect(tag):
  return summary
 def check_overlay():
  ui=load('desktop')
- assert ui['shotInRelay'] and ui['readyInRelay'] and ui['annotated']
+ assert ui['shotInRelay'] and ui['readyInRelay'] and ui['annotated'] and ui['palette']
+ assert ui['sound']['missing']['warning']=='fixture device unavailable'
+ for key in ('quiet','mixed','system'):
+  report=ui['sound'][key]
+  assert not report['warning'] and not report['heard'],report
+  assert [s['codec_name'] for s in data(report['file'])['streams']]==['h264','aac']
+  peak=float(np.abs(decode(report['file'])).max())
+  assert peak<.0001 if key=='quiet' else peak>.001,(key,peak)
+  print({'take':key,'peak':round(peak,5),'warning':report['warning']})
  png=cv2.imread(str(folder/'annotated.png'))
  assert png is not None and png.shape==(215,369,3)
  diff=(png!=[84,40,25]).any(axis=2)
@@ -71,7 +79,10 @@ def check_overlay():
  video,=data(ui['capture']['file'])['streams']
  assert ui['oneTakeFps']==45 and video['avg_frame_rate']=='45/1'
  assert (video['width'],video['height'])==(900,560)
+ print({'shot':'369x215','fps':ui['oneTakeFps'],'palette':ui['palette']})
+def check_capture_filter():
  relay=load('affinity')
+ assert 'error' not in relay,relay.get('error')
  assert relay['visibleInRelay'] and relay['privateFilter'] and relay['excluded']
  # Verify the exported file independently from the RGB checks in the capture worker.
  v=cv2.VideoCapture(relay['file'])
@@ -86,7 +97,11 @@ def check_overlay():
   n+=1
  v.release()
  assert n==8,n
- print({'shot':'369x215','fps':ui['oneTakeFps'],'verifiedFilteredFrames':n})
-check_overlay()
-report=[inspect(tag) for tag in ('sync','sync-sw','sync60')]
-(folder/'measured.json').write_text(json.dumps(report,indent=2))
+ print({'verifiedFilteredFrames':n})
+def check_sync():
+ report=[inspect(tag) for tag in ('sync','sync-sw','sync60')]
+ (folder/'measured.json').write_text(json.dumps(report,indent=2))
+if __name__=='__main__':
+ check_overlay()
+ check_sync()
+ check_capture_filter()

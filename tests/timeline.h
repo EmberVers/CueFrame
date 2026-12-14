@@ -23,8 +23,8 @@ inline void fixture(Surface& bg, int f, int fps, bool cue) {
     g.Clear(0xff191a1f);
     gd::SolidBrush tile(0xff292b32), rail(0xff3e414c), mint(0xff71e1c1), hot(0xffff7256), flash(0xfff4e1ab);
     rounded(g, hot, 58, 44, 29, 29, 9);
-    label(g, L"随讲", 100, 31, 90, 54, 24, 0xfff7f8fb, true, false);
-    label(g, L"CueFrame    /    SYNC TEST", 166, 32, 460, 54, 16, 0xffa7a9b3, false, false, L"Segoe UI");
+    label(g, L"CueFrame", 100, 31, 170, 54, 24, 0xfff7f8fb, true, false);
+    label(g, L"SYNC TEST", 248, 32, 380, 54, 16, 0xffa7a9b3, false, false, L"Segoe UI");
     for (int i = 0; i < 3; ++i) {
         int y = 126 + i * 109;
         rounded(g, tile, 58, float(y), 844, 88, 18);

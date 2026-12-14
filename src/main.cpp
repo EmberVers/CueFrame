@@ -27,7 +27,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         cf::Studio window;
         return window.run(mode == L"--panel" && cf::validToken(ticket) ? ticket : "", mode == L"--bubble");
     } catch (const std::exception& e) {
-        MessageBoxW(nullptr, cf::wide(e.what()).c_str(), L"随讲 · CueFrame", MB_ICONERROR);
+        MessageBoxW(nullptr, cf::wide(e.what()).c_str(), L"CueFrame", MB_ICONERROR);
         return 1;
     }
 }

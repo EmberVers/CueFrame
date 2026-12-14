@@ -50,7 +50,7 @@ if (!$confirmed -or !(Test-CueFrameInstall $dest)) {
 $bin=Join-Path $dest 'bin\CueFrame.exe'
 if (!$NoShortcut) {
   $programs=[Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
-  $name=([string][char]0x968F)+[char]0x8BB2+' '+[char]0xB7+' CueFrame'
+  $name='CueFrame'
   $shortcut=Join-Path $programs ($name+'.lnk')
   $shell=New-Object -ComObject WScript.Shell
   $entry=$shell.CreateShortcut($shortcut)
@@ -61,5 +61,16 @@ if (!$NoShortcut) {
   $entry.Description=$name
   $entry.Save()
   if($shell.CreateShortcut($shortcut).TargetPath -ne $bin){throw 'Cannot verify the shortcut.'}
+  # Retire only an unmodified link created by the previous installer.
+  $legacy=([string][char]0x968F)+[char]0x8BB2+' '+[char]0xB7+' CueFrame'
+  $oldLink=Join-Path $programs ($legacy+'.lnk')
+  if(Test-Path -LiteralPath $oldLink -PathType Leaf) {
+    $oldEntry=$shell.CreateShortcut($oldLink)
+    $cacheRoot=Join-Path $base 'plugins\cache\cueframe-local\cueframe'
+    $expected='^'+[regex]::Escape($cacheRoot)+'\\[0-9]+\.[0-9]+\.[0-9]+\\bin\\CueFrame\.exe$'
+    if($oldEntry.TargetPath -match $expected -and !$oldEntry.Arguments -and $oldEntry.Description -eq $legacy) {
+      Remove-Item -LiteralPath $oldLink
+    }
+  }
 }
 Write-Output "CueFrame $($manifest.version) is ready at $bin"

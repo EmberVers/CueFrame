@@ -12,7 +12,7 @@ static string packageHtml() {
     auto replace = [&](std::string_view text, const string& repl) {
         auto target = html.find(text);
         if (target == string::npos)
-            throw std::runtime_error("界面资源不完整，请重新安装随讲");
+            throw std::runtime_error("界面资源不完整，请重新安装 CueFrame");
         html.replace(target, text.size(), repl);
     };
     // A Codex panel is a single offline resource, without access to the
@@ -39,7 +39,7 @@ void publishSelection(const string& id, const fs::path& file) {
     if (!isClip(file))
         throw std::runtime_error("素材不存在，请检查保存目录");
     if (readJson(receipt(id)).value("state", "") != "pending")
-        throw std::runtime_error("面板已关闭，请复制给 Codex");
+        throw std::runtime_error("面板已关闭，可直接复制素材");
     writeFile(receipt(id),
               json{{"state", "selected"}, {"name", utf8(file.filename().native())}, {"expires", unixSeconds() + 25}}
                   .dump());
@@ -50,7 +50,7 @@ static PROCESS_INFORMATION launchStudio(const wstring& flags) {
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(executable().c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NEW_PROCESS_GROUP, nullptr,
                         root().c_str(), &si, &pi))
-        throw std::runtime_error("无法启动本机随讲窗口");
+        throw std::runtime_error("无法启动本机 CueFrame 窗口");
     CloseHandle(pi.hThread);
     return pi;
 }
@@ -87,7 +87,7 @@ json openLauncher(bool asBubble) {
             state.value("onScreen", false) && !state.value("minimized", false) && !state.value("cloaked", false))
             return {{"state", mode == "protected" ? "protected" : "opened"}, {"window", state}};
     } while (GetTickCount64() < until);
-    throw std::runtime_error("未能确认随讲窗口已显示，请检查随讲状态");
+    throw std::runtime_error("未能确认 CueFrame 窗口已显示，请检查 CueFrame 状态");
 }
 static json openPanel(const string& mode, const json& args) {
     string id = token();
@@ -119,14 +119,14 @@ static json tools() {
     ackProp["name"] = {{"type", "string"}};
     auto list = json::array(
         {json{{"name", "cueframe_panel"},
-              {"title", "随讲 · CueFrame"},
-              {"description", "Show the CueFrame panel in this chat. The user starts capture, reviews it and chooses "
-                              "whether to insert a draft."},
+              {"title", "CueFrame"},
+              {"description", "Show CueFrame. Captures copy PNG images or MP4 files. The user chooses "
+                              "whether to share from history."},
               {"inputSchema", schema},
               {"annotations", read},
               {"_meta", meta}},
          json{{"name", "cueframe_open"},
-              {"title", "打开随讲窗口"},
+              {"title", "打开 CueFrame 窗口"},
               {"description",
                "Open the native Windows CueFrame launcher for a user who wants to capture, annotate "
                "or test their microphone. Use view=bubble for the floating toolbar. Does not capture automatically."},
@@ -155,7 +155,7 @@ static json invoke(string name, const json& args) {
     json body = json::object();
     string description = "完成";
     if (name == "cueframe_panel") {
-        description = "随讲已就绪。";
+        description = "CueFrame 已就绪。";
         body["panel"] = true;
     } else if (name == "cueframe_open") {
         const auto view = args.value("view", "window");
@@ -164,15 +164,15 @@ static json invoke(string name, const json& args) {
         body = openLauncher(view == "bubble");
         auto state = body.at("state").get<string>();
         if (state == "opened")
-            description = view == "bubble" ? "随讲气泡已显示。" : "随讲主窗口已显示。";
+            description = view == "bubble" ? "CueFrame 气泡已显示。" : "CueFrame 主窗口已显示。";
         else if (state == "reviewing")
-            description = "已找回上次的选区，请在随讲窗口选择继续或放弃。";
+            description = "已找回上次的选区，请在 CueFrame 窗口选择继续或放弃。";
         else if (state == "recording" || state == "paused")
             description = "已找回录制工具条，录制状态没有改变。";
         else if (state == "saving")
-            description = "随讲正在保存，完成后会打开预览。";
+            description = "CueFrame 正在保存，完成后会自动复制。";
         else if (state == "protected")
-            description = "保留了当前操作，请先处理随讲窗口中的内容。";
+            description = "保留了当前操作，请先处理 CueFrame 窗口中的内容。";
         else if (body.value("toolbarRaised", false))
             description = "已找回旧版选区的工具条。处理当前选区后即可打开气泡。";
         else
@@ -197,7 +197,7 @@ static json invoke(string name, const json& args) {
         if (state == "selected") {
             auto file = clips() / wide(record.value("name", ""));
             if (!isClip(file))
-                throw std::runtime_error("该素材已被移走，请在随讲中重新选择");
+                throw std::runtime_error("该素材已被移走，请在 CueFrame 中重新选择");
             if (name == "cueframe_ack") {
                 if (record.at("name") != args.value("name", ""))
                     throw std::runtime_error("素材不匹配");
@@ -232,7 +232,7 @@ static json respond(const json& request) {
             version = "2025-11-25";
         r = {{"protocolVersion", version},
              {"capabilities", {{"tools", json::object()}, {"resources", json::object()}}},
-             {"serverInfo", {{"name", "cueframe"}, {"title", "随讲 · CueFrame"}, {"version", CUEFRAME_VERSION}}}};
+             {"serverInfo", {{"name", "cueframe"}, {"title", "CueFrame"}, {"version", CUEFRAME_VERSION}}}};
     } else if (method == "tools/list")
         r["tools"] = tools();
     else if (method == "tools/call") {
@@ -242,7 +242,7 @@ static json respond(const json& request) {
             r = {{"isError", true}, {"content", json::array({json{{"type", "text"}, {"text", e.what()}}})}};
         }
     } else if (method == "resources/list") {
-        r["resources"] = json::array({json{{"uri", uiUri}, {"name", "随讲"}, {"mimeType", mime}}});
+        r["resources"] = json::array({json{{"uri", uiUri}, {"name", "CueFrame"}, {"mimeType", mime}}});
     } else if (method == "resources/templates/list")
         r["resourceTemplates"] = json::array();
     else if (method == "resources/read" && params.value("uri", "") == uiUri) {
