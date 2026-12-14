@@ -8,7 +8,7 @@
   let page='home', clip=null, linked='', waiting=false, inserted=false, runningTest=false, player=null;
   let historyBusy=false, fromHistory=false, historyScroll=0;
   let samples=null, inputs=[], pendingTicket=null, pollTimer=0, retryPayload=null, busy=false;
-  const view=CueView,notice=view.setup(),svg=view.glyph;
+  const view=CueView,notice=view.setup(post),svg=view.glyph;
   const thumbs=view.thumbnails();
   const size = bytes => bytes>=1073741824?(bytes/1073741824).toFixed(1)+' GB':
     bytes<1048576?Math.ceil(bytes/1024)+' KB':(bytes/1048576).toFixed(1)+' MB';
@@ -124,12 +124,19 @@
     if(id==='keyTab')drawKeys();
     window.scrollTo(0,0);
   }
+  // Gate dismisses the active hint during capture. Don't also navigate back
+  // when that same key reaches the panel.
+  const tooltipEscape=new WeakSet();
   document.addEventListener('keydown',e=>{
-    if(e.defaultPrevented||e.isComposing||e.key!=='Escape'||document.querySelector('dialog[open]'))return;
+    if(e.key==='Escape'&&document.querySelector('[role=tooltip]:popover-open'))tooltipEscape.add(e);
+  },true);
+  document.addEventListener('keydown',e=>{
+    if(e.defaultPrevented||e.isComposing||e.key!=='Escape'||document.querySelector('dialog[open]')||
+       document.body.classList.contains('mini'))return;
     if(editing>=0){endEdit();return}
     if(document.fullscreenElement||document.querySelector('[popover]:popover-open'))return;
     if(document.body.classList.contains('watching')){post('fullscreen',{value:false});return}
-    if(page!=='home'&&!waiting&&page!=='pending')$('backBtn').click();
+    if(!tooltipEscape.has(e)&&page!=='home'&&!waiting&&page!=='pending')$('backBtn').click();
   });
   window.addEventListener('blur',endEdit);
   function preferences(id){
@@ -342,6 +349,7 @@
     if(!changed)show('history');
     thumbs.reset(items);
     $('clearHistory').disabled=!cleanup?.count||!cleanup.token;
+    view.contextualTip($('clearHistory'),cleanup?.count?cleanup.count+' 项 · '+size(cleanup.bytes):'没有未固定素材');
     $('clearHistory').onclick=()=>askCleanup(cleanup);
     $('moreHistory').hidden=true;
     $('moreHistory').onclick=null;
@@ -400,7 +408,7 @@
         clip=null;inserted=false;waiting=false;fromHistory=false;historyScroll=0;afterChoice=null;
         if(samples)clearTest();
         if(j.localFonts)view.useLocalFonts();
-        if(j.version)document.querySelector('h1').title='CueFrame '+j.version+(j.localFonts?' · MiSans / Gilroy':'');
+        if(j.version)view.versionTip(j.version,j.localFonts);
         linked=j.link||'';days=j.days||7;fields.days.setValue(days);
         hotkeys=j.keys||[];drawKeys();
         Object.assign(settings,j.settings);renderDevices(j.devices||[]);show('home');

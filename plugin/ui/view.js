@@ -15,12 +15,14 @@ const CueView = (() => {
     return node;
   }
   function command(label,icon,variant='quiet',tip){
-    if(!icon.startsWith('cf-'))return Gate.Button({label,icon,iconOnly:true,variant,title:tip});
-    // Capture and thumbtack glyphs are specific to CueFrame.
-    const b=document.createElement('button');
-    b.className='gate-tool cue-tool';
-    b.type='button';b.innerHTML=glyph(icon);b.setAttribute('aria-label',label);
-    b.destroy=Gate.bindTooltip(b,()=>({label:b.getAttribute('aria-label'),description:b.dataset.detail}));
+    const custom=icon.startsWith('cf-');
+    const b=Gate.Button({label,icon:custom?'shape':icon,iconOnly:true,variant,title:tip});
+    // Custom glyphs use the public Button's hit area, focus ring and pressed state.
+    if(custom){
+      const use=document.createElementNS('http://www.w3.org/2000/svg','use');
+      use.setAttribute('href','#'+icon);
+      b.querySelector('svg').replaceChildren(use);
+    }
     return b;
   }
   function action(id,label,icon,variant,tip){return place(id,command(label,icon,variant,tip))}
@@ -37,7 +39,31 @@ const CueView = (() => {
     if(focused)b.focus({preventScroll:true});
     return b;
   }
-  function setup(){
+  // Gate schedules hover and keyboard focus. Only the one-row bubble needs a
+  // native surface because WebView popovers cannot extend outside the window.
+  function bubbleHints(buttons,post){
+    let active=null;
+    function hide(){
+      if(!active)return;
+      active=null;post('bubbleTip');
+    }
+    for(const button of buttons){
+      button.destroy?.();
+      button.destroy=Gate.bindTooltip(button,()=>{
+        const r=button.getBoundingClientRect();
+        if(!r.width||!document.body.classList.contains('mini'))return;
+        active=button;
+        post('bubbleTip',{label:button.getAttribute('aria-label'),anchor:(r.x+r.width/2)/innerWidth});
+        return null;
+      });
+      for(const event of ['pointerleave','blur'])button.addEventListener(event,()=>{
+        if(active===button)hide();
+      });
+    }
+    for(const event of ['keydown','pointerdown','wheel','scroll','blur','resize'])
+      window.addEventListener(event,hide,true);
+  }
+  function setup(post){
     for(const h of document.querySelectorAll('[data-icon]'))h.insertAdjacentHTML('afterbegin',glyph(h.dataset.icon));
     action('backBtn','返回','back');
     action('historyBtn','本地历史','timecode');
@@ -46,12 +72,7 @@ const CueView = (() => {
     const shot=command('截图标注','cf-shot'),video=command('录屏讲解','cf-record');
     shot.dataset.act='shot';video.dataset.act='video';
     const expand=action('expandBtn','展开面板','fit');
-    // This window is only one row high. The host can show native titles
-    // outside its bounds, leaving the three commands unobstructed.
-    for(const button of [video,shot,expand]){
-      button.destroy?.();
-      button.title=button.getAttribute('aria-label');
-    }
+    bubbleHints([video,shot,expand],post);
     $('bubble').append(Gate.ToolBar({label:'CueFrame 气泡',floating:true,items:[$('drag'),video,shot,null,expand]}));
     textButton('checkMic','试听','play');
     textButton('rawPlay','原声','play');
@@ -61,7 +82,7 @@ const CueView = (() => {
     action('refresh','刷新输入设备','reset');
     textButton('permission','Windows 麦克风权限','external','quiet');
     action('allFiles','打开目录','folder');
-    textButton('clearHistory','清理未固定','remove','quiet').disabled=true;
+    action('clearHistory','清理未固定','cf-clean').disabled=true;
     textButton('moreHistory','加载更多','','quiet').hidden=true;
     action('reveal','打开文件位置','folder');
     const discard=action('discardBtn','丢弃','remove');
@@ -165,10 +186,22 @@ const CueView = (() => {
     }
     return {stop,reset,watch};
   }
+  function versionTip(version,localFonts){
+    const title=document.querySelector('#titlebar h1');
+    title.destroy?.();
+    title.destroy=Gate.bindTooltip(title,{label:'CueFrame '+version,
+      description:localFonts?'MiSans / Gilroy':'',side:'bottom'});
+  }
+  function contextualTip(button,description){
+    button.destroy?.();
+    button.destroy=Gate.bindTooltip(button,{label:button.getAttribute('aria-label'),description,side:'bottom'});
+  }
   function pinState(button,pinned,days){
-    button.setAttribute('aria-label',pinned?'取消固定':'固定保存');
+    const label=pinned?'取消固定':'固定保存';
+    button.setAttribute('aria-label',label);
     button.setAttribute('aria-pressed',String(!!pinned));
-    button.dataset.detail=pinned?days+' 天后自动清理':'';
+    button.querySelector('use').setAttribute('fill',pinned?'currentColor':'none');
+    contextualTip(button,pinned?'取消后保留 '+days+' 天':'固定后不会自动清理');
   }
   function clock(sec){
     const n=Math.floor(Number.isFinite(sec)?Math.max(0,sec):0);
@@ -253,5 +286,5 @@ const CueView = (() => {
       host.replaceChildren();host.hidden=true;viewer.removeAttribute('tabindex');
     };
   }
-  return {setup,place,action,command,textButton,glyph,pinState,ask,transport,useLocalFonts,thumbnails};
+  return {setup,place,action,command,textButton,glyph,pinState,contextualTip,versionTip,ask,transport,useLocalFonts,thumbnails};
 })();

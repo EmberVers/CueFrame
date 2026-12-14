@@ -71,9 +71,9 @@ void Studio::save() {
 // Never move keyboard focus away from the target of a pending paste.
 RECT Studio::bubbleRect() const {
     const auto dpi = GetDpiForWindow(hwnd);
-    auto outward = [dpi](int v) { return int((v * dpi + 95) / 96); };
-    const int w = outward(gate::inset + 3 * gate::field + 8 * gate::space + 3 * gate::lineWidth);
-    const int h = outward(gate::field + 2 * (gate::space + gate::lineWidth));
+    auto outward = [dpi](double v) { return int(std::ceil(v * dpi / 96.0)); };
+    const int w = outward(gate::bubbleWidth);
+    const int h = outward(gate::bubbleHeight);
 #ifdef CUEFRAME_CHECKS
     // Non-activating WebView tests stay outside the interactive desktop.
     if (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE)
@@ -86,6 +86,7 @@ RECT Studio::bubbleRect() const {
                 h);
 }
 void Studio::placeBubble() {
+    bubbleTip.hide();
     const auto dest = bubbleRect();
     SetWindowPos(hwnd, HWND_TOPMOST, dest.left, dest.top, width(dest), height(dest),
                  SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
@@ -156,6 +157,7 @@ void Studio::collapse(bool asBubble, bool dismiss) {
         if (controller)
             controller->put_IsVisible(TRUE);
     } else if (compact) {
+        bubbleTip.reset();
         compact = false;
         SetWindowRgn(hwnd, nullptr, FALSE);
         SetWindowLongPtrW(hwnd, GWL_STYLE, frameStyle | (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_VISIBLE));
@@ -179,6 +181,7 @@ void Studio::start(bool record) {
         return;
     if (keyPeers(hwnd).flags & capturing)
         throw std::runtime_error("请先完成另一窗口中的采集");
+    bubbleTip.reset();
     audition.stop();
     routeKeys(KeyMode::capturing);
     ShowWindow(hwnd, SW_HIDE);
@@ -308,6 +311,21 @@ void Studio::receive(const json& j) {
     }
     if (overlay || closing)
         return;
+    if (action == "bubbleTip") {
+        bubbleTip.hide();
+        if (!compact || !j.contains("label") || !IsWindowVisible(hwnd) || IsIconic(hwnd))
+            return;
+        auto label = j.at("label").get<string>();
+        const auto anchor = j.value("anchor", 0.5);
+        if (label.empty() || label.size() > 96 || !(anchor >= 0 && anchor <= 1))
+            return;
+        RECT strip{};
+        if (GetWindowRect(hwnd, &strip)) {
+            bubbleTip.attach(hwnd);
+            bubbleTip.show(wide(label), strip, strip.left + int(std::round(anchor * width(strip))));
+        }
+        return;
+    }
     if (action == "fullscreen") {
         const bool value = j.value("value", false);
         if (!value || (current.extension() == L".mp4" && !testing && !confirming))
@@ -487,6 +505,7 @@ void Studio::receive(const json& j) {
     }
 }
 void Studio::shutdown() {
+    bubbleTip.reset();
     audition.stop();
     routeKeys(KeyMode::offline);
     if (!ticket.empty() && !draftDone && !waitingAck) {
@@ -699,6 +718,7 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
         return 1;
     case WM_WTSSESSION_CHANGE:
         if (wp == WTS_SESSION_LOCK || wp == WTS_CONSOLE_DISCONNECT || wp == WTS_REMOTE_DISCONNECT) {
+            bubbleTip.hide();
             audition.finish();
             if (overlay)
                 overlay->pauseForLock();
@@ -740,6 +760,9 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
                 send({{"event", "shortcut"}, {"video", wp == hotStart + 1}});
         }
         return 0;
+    case WM_ENTERSIZEMOVE:
+        bubbleTip.hide();
+        break;
     case WM_EXITSIZEMOVE:
         rememberBubble();
         break;

@@ -20,5 +20,5 @@ description: Open CueFrame for user-controlled Windows screenshots, annotated sc
 - 框选后在录屏工具条开关麦克风、系统声音或选择帧率只影响本次。远程画面排障时区分接口版本和 `window.version`，后者是交互窗口的实际版本。若系统无法过滤固定区域，可重选后单击目标窗口，用「跟随窗口」录制。
 - cueframe_set_preference 每次设置一个 key 和 value。帧率 fps 选 15、30、45、60。画质 quality 为 0、1、2，从节省到高清。增益 gain 为 0 到 30 dB，系统音量 systemVolume 为 0 到 100。最长边 maxEdge 为 0、1280、1920、2560，0 表示原始尺寸优先。mic、system、enhance、follow、cursor 为布尔值。retentionDays 选 1、3、7、14、30、90。未在运行时设置会在下次启动加载。
 - 用户要求时用 cueframe_history 按 offset 和 limit 查询文件名、大小、固定和到期状态。按文件名固定或取消固定用 cueframe_manage_history 的 pin 或 unpin 和 name。禁止通过手动改索引或外部文件删除替代这些接口。
-- 历史页「清理未固定」覆盖所有分页中的未固定截图和录屏，确认前显示数量和总大小。用户明确要求删除一项用 delete 和 name，清理历史用 clean。默认保留旧版和固定素材。只清过期项加 expiredOnly。仅当用户明确包含固定项时加 includePinned。先省略 apply，核对 count、protected、sample。若已有清晰的删除授权且范围吻合，以相同参数加 apply 等于返回的 token 完成，再核对 deleted 和 failed。预览范围改变时重新核对。不要对预览请求执行删除。未保存的草稿不在管理范围。
+- 历史页右上角扫帚是「清理未固定」，悬停或用 Tab 聚焦可查看数量和总大小，清理范围覆盖全部分页。单行的图钉用于固定或取消固定，垃圾桶只删除这一项。用户明确要求删除一项用 delete 和 name，清理历史用 clean。默认保留旧版和固定素材。只清过期项加 expiredOnly。仅当用户明确包含固定项时加 includePinned。先省略 apply，核对 count、protected、sample。若已有清晰的删除授权且范围吻合，以相同参数加 apply 等于返回的 token 完成，再核对 deleted 和 failed。预览范围改变时重新核对。不要对预览请求执行删除。未保存的草稿不在管理范围。
 - 当前对话没有加载管理工具时，优先用此技能目录下相对路径 `../../bin/CueFrame.exe`，或在开始菜单快捷方式的 TargetPath 取到最新版。PowerShell 用 `& $exe --cli help | ConvertFrom-Json` 查看命令，`status` 核对版本。命令行和 MCP 使用同一套数据及确认逻辑，勿重复操作。

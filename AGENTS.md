@@ -16,7 +16,8 @@
 
 - 使用 G.A.T.E 的公开组件，宿主保留布局、录制专用图形和状态绑定。开关、复选框、分段选择、下拉、输入、提示、对话框优先复用公开实现。不要在宿主覆写组件内部结构或另建平替样式。
 - `plugin/ui/gate.js`、`gate.css`、`src/gate_tokens.h` 和图标是同一次生成的快照。`plugin/assets/gate-source.json` 只记录快照编号和输出哈希。上游输入清单留在本机的 `.deps/gate-build/`。日常编译直接校验，不跟随设计库的未完成改动。刷新前核对设计库当前分支及公开入口，勿修改上游。
-- 仅维护快照时，将 `GATE_ROOT` 设为本机控件库根目录，再运行以下两条命令。原生工具条使用同一套颜色、尺寸和停留时长。私用字体与原始说明留在 `plugin/ui/fonts`，禁止放进便携包或内联 MCP 资源。
+- 历史页批量清理用扫帚，单项固定用图钉，单项删除用垃圾桶。通过 `Button` 和 `bindTooltip` 提供辅助名称、悬停和键盘提示。气泡与录制工具条共用 `src/tool_hint.cpp` 在窗外显示提示，不能挡住按钮或抢焦点。
+- 更新快照或调整气泡结构和尺寸时，将 `GATE_ROOT` 设为包含 `index.js`、`index.css` 的控件库目录，再运行以下两条命令。`tools/measure-gate.py` 用测试环境的 Python、Playwright 和 Chrome 离线测量公开 Token 与气泡外框，原生端按屏幕 DPI 换算后取整。私用字体与原始说明留在 `plugin/ui/fonts`，禁止放进便携包或内联 MCP 资源。
 
 ```powershell
 npm install --prefix .deps/gate-build --ignore-scripts --no-audit --no-fund --no-save esbuild@0.27.3 sharp@0.34.5

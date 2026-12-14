@@ -1,10 +1,10 @@
 cmake_minimum_required(VERSION 3.24)
-project(CueFrame VERSION 0.4.2 LANGUAGES CXX RC)
+project(CueFrame VERSION 0.4.3 LANGUAGES CXX RC)
 configure_file(src/version.h.in generated/version.h @ONLY)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 set(webview "${PROJECT_SOURCE_DIR}/.deps/webview2/build/native")
 add_library(core STATIC src/common.cpp src/storage.cpp src/clipboard.cpp src/keys.cpp src/audio.cpp src/media.cpp src/surface.cpp
-    src/window_capture.cpp src/region_capture.cpp src/recorder.cpp src/overlay.cpp src/capture_type.cpp)
+    src/window_capture.cpp src/region_capture.cpp src/recorder.cpp src/overlay.cpp src/capture_type.cpp src/tool_hint.cpp)
 target_compile_features(core PUBLIC cxx_std_20)
 target_compile_definitions(core PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
   _WIN32_WINNT=0x0A00 NTDDI_VERSION=0x0A000008 _CRT_SECURE_NO_WARNINGS)

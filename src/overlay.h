@@ -2,6 +2,7 @@
 #include "recorder.h"
 #include "keys.h"
 #include "capture_type.h"
+#include "tool_hint.h"
 namespace cf {
 struct Result {
     fs::path path;
@@ -85,7 +86,8 @@ class Overlay {
     CaptureType& type;
     std::function<void(Result)> done;
     View view = View::selection;
-    HWND rootWnd = nullptr, bar = nullptr, tip = nullptr;
+    HWND rootWnd = nullptr, bar = nullptr;
+    ToolHint tip;
     Surface sheet, selection, layer, strip, preview;
     SelectionShade shade;
     Scene scene;
@@ -126,6 +128,8 @@ class Overlay {
     void drawSelection();
     void confirm();
     void selectAgain();
+    SIZE measureTools(float factor);
+    SIZE fitTools(int available, float factor);
     void layout();
     bool dismissPalette();
     RECT noticeBounds() const;
@@ -138,7 +142,6 @@ class Overlay {
     void handleKey(int key);
     void action(Cmd command, int sample = -1);
     wstring tooltip(const Item& item) const;
-    wstring hintText;
     void finish(Result result);
     void notify(string text);
     void hotkeys(bool on);

@@ -55,7 +55,7 @@ def native(page):
     page.evaluate("recv({event:'compact',value:true})")
     assert page.locator('#bubble').is_visible() and not page.locator('#studio').is_visible()
     expand=page.get_by_role('button',name='展开面板',exact=True)
-    assert expand.get_attribute('title')=='展开面板'
+    assert expand.get_attribute('aria-label')=='展开面板' and not expand.get_attribute('title')
     assert expand.evaluate("""button=>{
         const icon=document.createElement('template')
         icon.innerHTML=Gate.icon('fit')
@@ -114,8 +114,15 @@ def native(page):
         return r.x>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&r.height>=25&&r.width>=15
     })""")
     page.locator('#bubble [data-act=video]').hover()
-    page.wait_for_timeout(480)
+    page.wait_for_timeout(150)
+    assert not page.evaluate("messages.some(m=>m.action==='bubbleTip'&&m.label)")
+    page.wait_for_timeout(400)
+    hint=page.evaluate('messages.at(-1)')
+    assert hint['action']=='bubbleTip' and hint['label']=='录屏讲解' and 0<hint['anchor']<.5
     assert not page.locator('[role=tooltip]:visible').count()
+    page.keyboard.press('Escape')
+    assert page.evaluate('messages.at(-1)')=={'action':'bubbleTip'}
+    assert page.locator('#bubble').is_visible()
     page.screenshot(path=out/'bubble.png')
     page.locator('#bubble [data-act=shot]').click()
     assert page.evaluate("messages.at(-1).action==='capture'&&!messages.at(-1).video")
@@ -227,6 +234,8 @@ def history(page, touch=False):
     show([saved],cleanup=dict(count=0,protected=1,bytes=0))
     clear=page.locator('#clearHistory')
     assert clear.is_disabled()
+    assert clear.inner_text()=='' and clear.get_attribute('aria-label')=='清理未固定'
+    assert clear.locator('svg use').get_attribute('href')=='#cf-clean'
     assert page.evaluate("""[...document.querySelectorAll('.history-head>*')].every(el=>{
         const r=el.getBoundingClientRect()
         return r.left>=0&&r.right<=innerWidth&&el.scrollWidth<=el.clientWidth+1})""")
@@ -250,6 +259,24 @@ def history(page, touch=False):
     assert opacity()==1 and start==row.bounding_box() and text==opened.locator('span').bounding_box()
     assert pin.get_attribute('aria-label')=='取消固定'
     page.screenshot(path=out/'history-hover.png')
+    def check_tip(button,label,detail=''):
+        tip=page.get_by_role('tooltip')
+        tip.wait_for(state='visible')
+        assert tip.count()==1 and label in tip.inner_text() and detail in tip.inner_text()
+        assert tip.get_attribute('id') in button.get_attribute('aria-describedby').split()
+        assert tip.evaluate('el=>getComputedStyle(el).backgroundColor')=='rgb(255, 135, 62)'
+        assert button.evaluate("""b=>{
+            const r=b.getBoundingClientRect(),t=document.querySelector('[role=tooltip]').getBoundingClientRect()
+            return t.left>=0 && t.right<=innerWidth && t.top>=0 && t.bottom<=innerHeight &&
+                (t.bottom<=r.top || t.top>=r.bottom)
+        }""")
+    pin.hover()
+    check_tip(pin,'取消固定','取消后保留 7 天')
+    page.wait_for_timeout(160)
+    page.screenshot(path=out/'history-pin-tip.png')
+    page.keyboard.press('Escape')
+    assert page.locator('#history').is_visible() and not page.get_by_role('tooltip').count()
+    assert not pin.get_attribute('aria-describedby')
     pin.click()
     assert page.evaluate('messages.at(-1)')==dict(action='historyPin',name=saved['name'],revision='old',value=False)
     updated=dict(saved,pinned=False,revision='updated',expires=1800000000)
@@ -261,6 +288,7 @@ def history(page, touch=False):
     opened.focus()
     page.keyboard.press('Tab')
     assert opacity()==1 and pin.evaluate('el=>el===document.activeElement')
+    check_tip(pin,'固定保存','固定后不会自动清理')
     page.keyboard.press('Enter')
     assert page.evaluate('messages.at(-1).value')==True
     show([saved],saved['name'])
@@ -284,6 +312,13 @@ def history(page, touch=False):
     show(many,cleanup=cleanup)
     assert clear.is_enabled() and page.locator('#count').inner_text()=='37'
     assert page.locator('.history-entry').count()==30
+    clear.hover()
+    check_tip(clear,'清理未固定','35 项 · 1.0 GB')
+    page.wait_for_timeout(160)
+    page.screenshot(path=out/'history-cleanup-tip.png')
+    page.mouse.wheel(0,120)
+    page.get_by_role('tooltip').wait_for(state='hidden')
+    page.evaluate('scrollTo(0,0)')
     clear.click()
     prompt=page.locator('#cleanupDialog')
     assert prompt.is_visible() and '35 项' in prompt.inner_text() and '1.0 GB' in prompt.inner_text()

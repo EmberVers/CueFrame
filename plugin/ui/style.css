@@ -88,7 +88,7 @@ small,.sample-meta,.meters,#fileInfo{font:var(--font-caption);color:var(--muted)
 .inset:has(#permission:not([hidden])){padding:var(--space) var(--gap)}
 #keyTab .setting{grid-template-columns:minmax(0,1fr) minmax(0,2fr)}
 .conflict{font:var(--font-caption);display:block}
-#history .history-head{justify-content:space-between;background:var(--surface-hover-related);border-bottom:var(--rule-width) solid var(--divider);padding-right:var(--gap)}
+#history .history-head{justify-content:space-between;gap:var(--space);background:var(--surface-hover-related);border-bottom:var(--rule-width) solid var(--divider);padding-right:var(--gap)}
 .history-head .section-title{background:transparent;border:0;margin-right:auto;padding-right:0}
 #moreHistory{display:flex;margin:var(--gap) auto}
 .history-thumb{display:grid;place-items:center;flex:none;overflow:hidden;width:calc(4 * var(--panel-inset));aspect-ratio:5/3;
@@ -98,7 +98,7 @@ small,.sample-meta,.meters,#fileInfo{font:var(--font-caption);color:var(--muted)
 .history-entry+.history-entry{border-top:var(--rule-width) solid var(--divider)}
 .history-open{display:flex;align-items:center;gap:var(--gap);width:100%;min-width:0;
   min-height:calc(var(--row-height) + var(--panel-inset));text-align:left;cursor:pointer;border:0;
-  padding:var(--button-gap) calc(2 * var(--tool-size) + var(--panel-inset)) var(--button-gap) var(--panel-inset);background:transparent}
+  padding:var(--button-gap) calc(2 * var(--button-height) + var(--panel-inset) + var(--space)) var(--button-gap) var(--panel-inset);background:transparent}
 .history-open>div{min-width:0;flex:1}
 .history-open>svg{color:var(--icon-muted)}
 .history-open>svg:last-child{position:absolute;right:var(--panel-inset)}
@@ -108,8 +108,6 @@ small,.sample-meta,.meters,#fileInfo{font:var(--font-caption);color:var(--muted)
 .history-entry:is(:hover,:has(:focus-visible)){background:var(--surface-hover)}
 .history-entry:is(:hover,:has(:focus-visible)) .history-tools{opacity:1;pointer-events:auto}
 .history-entry:is(:hover,:has(:focus-visible)) .history-open>svg:last-child{opacity:0}
-.gate .cue-tool[aria-pressed=true]{color:var(--signal);background:var(--signal-low)}
-.history-pin[aria-pressed=true] .symbol,#pinBtn[aria-pressed=true] .symbol{fill:currentColor}
 .empty{display:grid;place-items:center;align-content:center;gap:var(--gap);color:var(--muted);min-height:calc(7 * var(--row-height))}
 .empty svg{width:var(--tool-size);height:var(--tool-size)}
 @media(hover:none),(pointer:coarse){
@@ -117,7 +115,7 @@ small,.sample-meta,.meters,#fileInfo{font:var(--font-caption);color:var(--muted)
   .history-open>svg:last-child{opacity:0}
 }
 /* Let the preview consume the space left by its actions, metadata and warnings. */
-#studio:has(#preview:not([hidden])){display:flex;flex-direction:column;height:100dvh}
+body:not(.mini) #studio:has(#preview:not([hidden])){display:flex;flex-direction:column;height:100dvh}
 #preview{display:flex;flex-direction:column;flex:1 0 auto}
 #viewer{display:flex;flex-direction:column;justify-content:center;flex:1 0 auto}
 #media{position:relative;overflow:hidden;flex:1 0 calc(3 * var(--row-height));min-width:0}
@@ -137,7 +135,9 @@ body:not(.watching) #restoreVideo{display:none}
 .ticket .logo{width:var(--row-height);height:var(--row-height)}
 .pending-actions{padding-top:var(--panel-inset)}
 #bubble [data-act=video]{color:var(--signal)}
-#bubble{display:grid;place-items:center;height:100dvh}
+/* Use the full hit target. Spend the remaining space on the floating insets. */
+#bubble{display:grid;place-items:center;height:100dvh;--toolbar-control-height:var(--field-hit);
+  --toolbar-gap:var(--gate-p);--toolbar-float-inset:var(--gate-p)}
 .grip,#drag{width:var(--panel-inset);height:var(--field-height);cursor:move;touch-action:none;display:grid;place-items:center}
 #drag:before{content:'';display:block;width:var(--gap);height:var(--panel-inset);background:radial-gradient(circle,var(--icon-muted) var(--rule-width),transparent var(--rule-width)) center/var(--space) var(--space)}
 @media(max-width:390px){

@@ -1,7 +1,5 @@
 #include "overlay.h"
 #include "window_capture.h"
-#include <commctrl.h>
-#include <uxtheme.h>
 #include "gate_tokens.h"
 namespace cf {
 namespace gd = Gdiplus;
@@ -77,8 +75,7 @@ Overlay::~Overlay() {
     shade.reset();
     recorder.reset();
     hotkeys(false);
-    if (tip)
-        DestroyWindow(tip);
+    tip.reset();
     if (bar)
         DestroyWindow(bar);
     if (rootWnd)
@@ -130,19 +127,7 @@ void Overlay::begin(bool video, Settings s, std::function<void(Result)> cb) {
                           WS_POPUP, 0, 0, 1, 1, rootWnd, nullptr, wc.hInstance, this);
     if (!bar)
         throw std::runtime_error("无法启动录制工具条");
-    tip = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, TOOLTIPS_CLASSW, nullptr,
-                          WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, 0, 0, 0, 0, bar, nullptr, wc.hInstance, nullptr);
-    if (tip) {
-        TTTOOLINFOW ti{sizeof(ti)};
-        ti.uFlags = TTF_TRACK | TTF_ABSOLUTE;
-        ti.hwnd = bar;
-        ti.uId = 1;
-        ti.lpszText = const_cast<wchar_t*>(L"工具");
-        SetWindowTheme(tip, L"", L"");
-        SendMessageW(tip, TTM_SETTIPBKCOLOR, windowsColor(gate::signal), 0);
-        SendMessageW(tip, TTM_SETTIPTEXTCOLOR, windowsColor(gate::onSignal), 0);
-        SendMessageW(tip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
-    }
+    tip.attach(bar);
     scale = GetDpiForWindow(rootWnd) / 96.f;
     choose(mouseScreen());
     drawSelection();
@@ -372,16 +357,11 @@ RECT Overlay::noticeBounds() const {
     return rect(0, 0, strip.w, strip.h);
 }
 
-void Overlay::layout() {
-    hint(-1);
+SIZE Overlay::measureTools(float factor) {
     items.clear();
     dividers.clear();
-    hover = down = -1;
-    auto work = workArea(choice);
-    int full = width(work);
-    float want = GetDpiForWindow(rootWnd) / 96.f;
     const bool showOptions = view == View::ready && wantVideo;
-    scale = min(want, max(.55f, float(full - 20) / (showOptions ? 970.f : 740.f)));
+    scale = factor;
     int x = u(gate::space + gate::lineWidth), h = u(gate::button + 2 * (gate::space + gate::lineWidth)),
         button = u(gate::button);
     auto add = [&](Cmd c, const wchar_t* text, const wchar_t* tipText, int n = 0) {
@@ -454,7 +434,24 @@ void Overlay::layout() {
         add(Cmd::pause, L"", L"暂停录制");
         add(Cmd::stop, L"", withKey(L"完成录制", 4).c_str());
     }
-    int w = x - u(2) + u(gate::space + gate::lineWidth);
+    return {x - u(2) + u(gate::space + gate::lineWidth), h};
+}
+SIZE Overlay::fitTools(int available, float factor) {
+    // Each button is rounded separately at fractional DPI. Fit the same
+    // rectangles we use for painting and hit testing, including the palette.
+    auto size = measureTools(factor);
+    const int limit = available - 2 * gate::gap;
+    while (size.cx > limit && scale > .55f) {
+        size = measureTools(max(.55f, min(scale - .01f, scale * limit / size.cx)));
+    }
+    return size;
+}
+void Overlay::layout() {
+    hint(-1);
+    hover = down = -1;
+    const auto work = workArea(choice);
+    const auto size = fitTools(width(work), GetDpiForWindow(rootWnd) / 96.f);
+    const int w = size.cx, h = size.cy;
     int left = choice.left + (width(choice) - w) / 2;
     int top = choice.bottom + u(10);
     if (top + h > work.bottom)
@@ -856,26 +853,12 @@ int Overlay::hit(POINT p) {
 void Overlay::hint(int index) {
     if (bar)
         KillTimer(bar, hintTimer);
-    if (!tip)
-        return;
-    TTTOOLINFOW ti{sizeof(ti)};
-    ti.uFlags = TTF_TRACK | TTF_ABSOLUTE;
-    ti.hwnd = bar;
-    ti.uId = 1;
     if (index < 0 || index >= int(items.size())) {
-        SendMessageW(tip, TTM_TRACKACTIVATE, FALSE, (LPARAM)&ti);
+        tip.hide();
         return;
     }
-    auto& item = items[index];
-    hintText = tooltip(item);
-    ti.lpszText = hintText.data();
-    SendMessageW(tip, TTM_UPDATETIPTEXTW, 0, (LPARAM)&ti);
-    int y = barRect.top - u(33);
-    auto work = workArea(barRect);
-    if (y < work.top)
-        y = barRect.bottom + u(6);
-    SendMessageW(tip, TTM_TRACKPOSITION, 0, MAKELPARAM(barRect.left + item.box.left, y));
-    SendMessageW(tip, TTM_TRACKACTIVATE, TRUE, (LPARAM)&ti);
+    const auto& item = items[index];
+    tip.show(tooltip(item), barRect, barRect.left + item.box.left + width(item.box) / 2);
 }
 void Overlay::notify(string text) {
     hint(-1);
@@ -1158,7 +1141,7 @@ void Overlay::action(Cmd c, int sample) {
             scene.ink.active = Tool::pointer;
         }
         shade.reset();
-        scene.controls = {rootWnd, bar, tip};
+        scene.controls = {rootWnd, bar, tip.handle()};
         ShowWindow(rootWnd, SW_HIDE);
         SetWindowLongPtrW(rootWnd, GWL_EXSTYLE, GetWindowLongPtrW(rootWnd, GWL_EXSTYLE) | WS_EX_LAYERED);
         view = View::recording;
@@ -1311,9 +1294,7 @@ void Overlay::finish(Result r) {
     hotkeys(false);
     if (rootWnd)
         KillTimer(rootWnd, timerId);
-    if (tip)
-        DestroyWindow(tip);
-    tip = nullptr;
+    tip.reset();
     if (bar)
         DestroyWindow(bar);
     bar = nullptr;
@@ -1324,6 +1305,10 @@ void Overlay::finish(Result r) {
         done(std::move(r));
 }
 void Overlay::handleKey(int key) {
+    const bool dismissHint = key == VK_ESCAPE && tip.handle() && IsWindowVisible(tip.handle());
+    hint(-1);
+    if (dismissHint)
+        return;
     if (key == VK_ESCAPE) {
         if (dismissPalette())
             return;

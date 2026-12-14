@@ -105,6 +105,39 @@ struct Harness {
         RECT original{};
         GetWindowRect(host, &original);
         auto wa = workArea(original);
+        auto checkHint = [&](double anchor) {
+            SetActiveWindow(sample);
+            owner.receive({{"action", "bubbleTip"}, {"label", "录屏讲解"}, {"anchor", anchor}});
+            HWND tip = owner.bubbleTip.handle();
+            RECT t{}, b{}, intersect{};
+            GetWindowRect(host, &b);
+            require(tip && IsWindowVisible(tip) && GetWindowRect(tip, &t) && width(t) > 0 && height(t) > 0,
+                    "bubble hint not visible");
+            require(!IntersectRect(&intersect, &b, &t) && t.left >= wa.left && t.right <= wa.right &&
+                        t.top >= wa.top && t.bottom <= wa.bottom,
+                    "bubble hint clipped or obscured a command");
+            require(GetActiveWindow() == sample && (GetWindowLongPtrW(tip, GWL_EXSTYLE) & WS_EX_NOACTIVATE),
+                    "bubble hint took focus");
+            auto& surface = owner.bubbleTip.image;
+            const auto pixels = surface.pixels;
+            const int count = surface.w * surface.h;
+            require(surface.w == width(t) && surface.h == height(t) &&
+                        std::count(pixels, pixels + count, gate::signal) > count / 2 &&
+                        std::count_if(
+                            pixels, pixels + count,
+                            [](uint32_t color) { return (color >> 24) == 255 && ((color >> 16) & 255) < 110; }) > 8,
+                    "bubble hint missing Gate background or text");
+            doc["hintGeometry"].push_back(
+                {{"tip", {t.left, t.top, t.right, t.bottom}}, {"bar", {b.left, b.top, b.right, b.bottom}}});
+            if (anchor > .5)
+                surface.png(dir / L"bubble-tooltip.png");
+            owner.receive({{"action", "bubbleTip"}});
+            require(!IsWindowVisible(tip), "native tooltip stayed visible");
+        };
+        checkHint(.93);
+        SetWindowPos(host, nullptr, wa.left, wa.top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
+        checkHint(.04);
+        doc["bubbleHints"] = "top left and bottom right, outside strip, no focus, Gate colors";
         SetWindowPos(host, nullptr, wa.left + 41, wa.top + 63, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
         SendMessageW(host, WM_EXITSIZEMOVE, 0, 0);
         RECT moved{}, returned{};
@@ -249,11 +282,11 @@ struct Harness {
                         (GetWindowLongPtrW(picker.bar, GWL_EXSTYLE) & WS_EX_TOOLWINDOW),
                     "picker added taskbar entry");
             DWORD mask = 0;
-            for (HWND window : {picker.rootWnd, picker.bar, picker.tip, veil}) {
+            for (HWND window : {picker.rootWnd, picker.bar, picker.tip.handle(), veil}) {
                 if (!window)
                     continue;
                 require(GetWindowDisplayAffinity(window, &mask) && mask == WDA_NONE, "control hidden from remote");
-                if (window != picker.tip)
+                if (window != picker.tip.handle())
                     require(IsWindowVisible(window), "missing selection control");
             }
             RECT b{};
@@ -306,6 +339,36 @@ struct Harness {
             picker.type.wait();
             select(picker, {61, 264}, {1038, 376});
             visibleReady(picker);
+            for (int available : {640, 768, 960, 1024, 1280, 1440, 1920}) {
+                for (float dpi : {1.f, 1.25f, 1.5f, 2.f}) {
+                    auto size = picker.fitTools(available, dpi);
+                    require(size.cx <= available && picker.scale <= dpi, "toolbar extends past work area");
+                    for (size_t i = 0; i < picker.items.size(); ++i) {
+                        const auto& item = picker.items[i];
+                        const auto box = item.box;
+                        require(box.left >= 0 && box.right <= size.cx && box.top >= 0 && box.bottom <= size.cy,
+                                "command outside toolbar");
+                        if (!picker.disabled(item.id))
+                            require(picker.hit(POINT{(box.left + box.right) / 2, (box.top + box.bottom) / 2}) ==
+                                        int(i),
+                                    "scaled command lost its hit target");
+                    }
+                }
+            }
+            picker.layout();
+            visibleReady(picker);
+            doc["toolbarSizes"] = 28;
+            auto primary = std::find_if(picker.items.begin(), picker.items.end(),
+                                        [](const auto& item) { return item.id == Overlay::Cmd::record; });
+            require(primary != picker.items.end(), "missing record command");
+            auto beforeHint = picker.choice;
+            picker.hint(int(primary - picker.items.begin()));
+            require(IsWindowVisible(picker.tip.handle()), "missing recording hint");
+            SendMessageW(picker.rootWnd, WM_KEYDOWN, VK_ESCAPE, 1);
+            require(!owner.result && !IsWindowVisible(picker.tip.handle()) && EqualRect(&picker.choice, &beforeHint),
+                    "dismissing hint cancelled capture or changed selection");
+            visibleReady(picker);
+            doc["hintEscapeKeepsSelection"] = true;
             BYTE opacity{};
             DWORD flags{};
             auto veil = picker.shade.handle();

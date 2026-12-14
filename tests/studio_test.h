@@ -184,6 +184,28 @@ struct StudioProbe {
                 !document.querySelector('#recent video'))") == true,
                 "history batch or thumbnail playback incorrect");
         snap(s, dir / L"actual-history.png");
+        script(
+            s,
+            LR"(document.querySelector('#clearHistory').dispatchEvent(new PointerEvent('pointerenter',{pointerType:'mouse'})))");
+        spin(
+            [&] {
+                return script(s, LR"((()=>{
+            const button=document.querySelector('#clearHistory'),tip=document.querySelector('[role=tooltip]:popover-open');
+            if(!tip)return false;
+            const b=button.getBoundingClientRect(),t=tip.getBoundingClientRect();
+            return !button.textContent && button.getAttribute('aria-label')==='清理未固定' &&
+                button.getAttribute('aria-describedby')===tip.id && tip.innerText.includes('清理未固定') &&
+                tip.innerText.includes('项') && t.right<=innerWidth && t.top>=b.bottom && t.bottom<=innerHeight;
+        })())") == true;
+            },
+            "missing or misplaced Gate cleanup tooltip");
+        snap(s, dir / L"actual-cleanup-tip.png");
+        script(s, LR"(document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})))");
+        require(
+            script(s, L"!document.getElementById('history').hidden && !document.querySelector('[role=tooltip]')") ==
+                true,
+            "Escape dismissed more than the hint");
+        doc["cleanupHint"] = true;
         auto ask = [&] {
             script(s, L"document.getElementById('clearHistory').click()");
             spin([&] { return s.confirming; }, "cleanup did not request a single confirmation");

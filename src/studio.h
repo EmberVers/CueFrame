@@ -9,6 +9,7 @@ class Studio {
     friend struct ClipboardProbe;
     friend struct Harness;
     MediaClipboard clipboard;
+    ToolHint bubbleTip;
     HWND hwnd = nullptr;
     static constexpr UINT trayMessage = WM_APP + 36, trayTimer = 6;
     bool trayActive = false, trayV4 = false, quitPending = false;
