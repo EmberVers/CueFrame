@@ -228,6 +228,27 @@ inline void checkSurfaceExclusion(json& doc) {
         auto v = patch.pixels[27];
         return ((v >> 8) & 255) > 120 && ((v >> 16) & 255) < 80;
     };
+    // Hit testing may become current before DWM has presented a test tile.
+    // Wait for each externally visible color transition, not a fixed number
+    // of compositor flushes. Keep the recording and its eight frames untimed
+    // by this helper: every frame must pass its original color assertions.
+    auto awaitTile = [&](const char* stage, HWND expected, uint32_t color) {
+        const auto started = now();
+        int samples = 0;
+        do {
+            DwmFlush();
+            require(ownsPatch(expected), "synthetic tile covered before presentation");
+            patch.grab(rect(tile.left + 20, tile.top + 20, 8, 8));
+            ++samples;
+            if ((patch.pixels[27] & 0xffffff) == color) {
+                doc["tiles"][stage] = {{"elapsedMs", (now() - started) * 1000 / second}, {"samples", samples}};
+                return;
+            }
+            Sleep(8);
+        } while (now() - started < second);
+        throw std::runtime_error(string("test tile not presented: ") + stage);
+    };
+    awaitTile("initial", pair.root, 0x21ac65);
     require(green(), "test swatch unavailable");
     // Use a second opaque swatch as the selected area. Only sample 8x8
     // verified fixture pixels: half inside the canvas, half in the dimmed area.
@@ -297,6 +318,7 @@ inline void checkSurfaceExclusion(json& doc) {
     show(pair.cover);
     DwmFlush();
     DwmFlush();
+    awaitTile("overlay", pair.cover, 0xff2222);
     require(!green() && ((patch.pixels[27] >> 16) & 255) > 180, "prepared overlay missing from remote image");
     doc["visibleInRelay"] = true;
     // Match the live topology: a layered drawing canvas, an ordinary
@@ -316,6 +338,7 @@ inline void checkSurfaceExclusion(json& doc) {
     show(toolbar);
     paint(toolbar, RGB(255, 135, 62));
     auto region = rect(at.x + 20, at.y + 20, 8, 8);
+    awaitTile("toolbar", toolbar, 0xff873e);
     require(ownsPatch(toolbar), "toolbar fixture occluded");
     patch.grab(region);
     doc["remoteToolbarRGB"] = patch.pixels[27] & 0xffffff;
@@ -395,6 +418,7 @@ inline void checkSurfaceExclusion(json& doc) {
     }
     DestroyWindow(toolbar);
     paint(pair.root, RGB(33, 172, 101));
+    awaitTile("unfiltered", pair.cover, 0xff2222);
     require(!green() && ((patch.pixels[27] >> 16) & 255) > 180, "layer missed by unfiltered capture");
     // Negative control. The previous release used global exclusion and the
     // upper swatch could still receive input while disappearing from a relay.
@@ -407,6 +431,7 @@ inline void checkSurfaceExclusion(json& doc) {
     show(pair.cover);
     DwmFlush();
     DwmFlush();
+    awaitTile("excluded", pair.cover, 0x21ac65);
     require(green(), "excluded overlay contaminated synthetic color");
     doc["excluded"] = true;
 }
