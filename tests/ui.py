@@ -47,7 +47,15 @@ def native(page):
     page.locator('#checkMic').click()
     page.evaluate("recv({event:'level',duration:1,input:0.01,out:0.2})")
     assert page.locator('#checkMic').inner_text().startswith('结束')
-    assert page.locator('#compactBtn').is_disabled()
+    assert page.locator('#compactBtn').count()==0
+    assert page.locator('#minBtn').is_enabled() and page.locator('#exitBtn').is_enabled()
+    page.locator('#minBtn').click()
+    assert page.evaluate('messages.at(-1).action')=='minimize'
+    page.evaluate("recv({event:'compact',value:true})")
+    assert page.locator('#bubble').is_visible() and not page.locator('#studio').is_visible()
+    page.locator('#expandBtn').click()
+    assert page.evaluate('messages.at(-1)')=={'action':'compact','value':False}
+    page.evaluate("recv({event:'compact',value:false})")
     page.locator('#checkMic').click()
     assert page.evaluate('messages.at(-1).action')=='finishTest'
     page.evaluate("recv({event:'audition',duration:1.02,heard:true,max:0.01,peak:0.2,suggest:17})")
@@ -88,7 +96,10 @@ def native(page):
             e=>e.getBoundingClientRect().right+6<=e.parentElement.getBoundingClientRect().right &&
             e.getBoundingClientRect().bottom<=e.parentElement.getBoundingClientRect().bottom)""")
         page.screenshot(path=out/f'long{w}.png')
-    page.evaluate("recv({event:'compact',value:true}); document.getElementById('toast').hidden=true")
+    page.evaluate("recv({event:'toast',text:'合成提示'});recv({event:'compact',value:true})")
+    assert page.locator('#toast').is_hidden()
+    page.evaluate("recv({event:'toast',text:'收起后提示'})")
+    assert page.locator('#toast').is_hidden()
     page.set_viewport_size({'width':133,'height':37})
     assert page.evaluate("""[...document.querySelectorAll('#bubble button,#drag')].every(el=>{
         const r=el.getBoundingClientRect()
@@ -98,6 +109,15 @@ def native(page):
     page.wait_for_timeout(480)
     assert not page.locator('[role=tooltip]:visible').count()
     page.screenshot(path=out/'bubble.png')
+    page.locator('#bubble [data-act=shot]').click()
+    assert page.evaluate("messages.at(-1).action==='capture'&&!messages.at(-1).video")
+    page.locator('#bubble [data-act=video]').click()
+    assert page.evaluate("messages.at(-1).action==='capture'&&messages.at(-1).video")
+    page.evaluate("recv({event:'devices',devices:[]})")
+    page.locator('#bubble [data-act=video]').click()
+    assert page.evaluate("messages.at(-1)") == {'action':'compact','value':False}
+    page.evaluate("recv({event:'compact',value:false})")
+    assert page.locator('#notice').is_visible() and page.locator('#audioTab').is_visible()
     page.close()
 def gate_settings(page):
     page.add_init_script("""
@@ -194,9 +214,14 @@ def history(page, touch=False):
     page.goto(url)
     page.set_default_timeout(3000)
     saved=dict(name='CueFrame-20261213-033419-0a9bf76b.mp4',video=True,pinned=True,bytes=313824,revision='old')
-    def show(items,changed=''):
-        page.evaluate("payload=>recv(payload)",dict(event='history',items=items,changed=changed))
-    show([saved])
+    def show(items,changed='',cleanup=None):
+        page.evaluate("payload=>recv(payload)",dict(event='history',items=items,changed=changed,cleanup=cleanup))
+    show([saved],cleanup=dict(count=0,protected=1,bytes=0))
+    clear=page.locator('#clearHistory')
+    assert clear.is_disabled()
+    assert page.evaluate("""[...document.querySelectorAll('.history-head>*')].every(el=>{
+        const r=el.getBoundingClientRect()
+        return r.left>=0&&r.right<=innerWidth&&el.scrollWidth<=el.clientWidth+1})""")
     row=page.locator('.history-entry').first
     pin=row.locator('.history-pin')
     tools=row.locator('.history-tools')
@@ -244,8 +269,29 @@ def history(page, touch=False):
     assert page.evaluate("messages.filter(m=>m.action==='historyDelete')")==[dict(action='historyDelete',name=saved['name'],revision='old')]
     show([],saved['name'])
     assert '还没有素材' in page.locator('#recent').inner_text()
-    many=[dict(saved,name=f'CueFrame-20261213-0334{i:02d}-0a9bf76b.mp4') for i in range(24)]
-    show(many)
+    assert clear.is_disabled()
+    many=[dict(saved,name=f'CueFrame-20261213-0334{i:02d}-0a9bf76b.mp4',pinned=i<2,
+               expires=1800000000,revision=str(i)) for i in range(37)]
+    cleanup=dict(count=35,bytes=1073741824,protected=2,token='test-preview')
+    show(many,cleanup=cleanup)
+    assert clear.is_enabled() and page.locator('#count').inner_text()=='37'
+    assert page.locator('.history-entry').count()==30
+    clear.click()
+    prompt=page.locator('#cleanupDialog')
+    assert prompt.is_visible() and '35 项' in prompt.inner_text() and '1.0 GB' in prompt.inner_text()
+    assert '保留 2 项' in prompt.inner_text()
+    assert prompt.get_by_role('button',name='取消').evaluate('b=>b===document.activeElement')
+    page.keyboard.press('Escape')
+    assert not page.evaluate("messages.some(m=>m.action==='historyClean')")
+    page.locator('#moreHistory').click()
+    assert page.locator('.history-entry').count()==37 and page.locator('#moreHistory').is_hidden()
+    page.evaluate('window.scrollTo(0,0)')
+    clear.click()
+    prompt.get_by_role('button',name='永久删除').click()
+    assert page.evaluate("messages.filter(m=>m.action==='historyClean')")==[dict(action='historyClean',token='test-preview')]
+    show(many[:2],'*',dict(count=0,bytes=0,protected=2))
+    assert clear.is_disabled() and page.locator('.history-entry').count()==2
+    show(many,cleanup=cleanup)
     page.evaluate("window.scrollTo(0,620)")
     target=page.locator('.history-entry').nth(13)
     target.hover()

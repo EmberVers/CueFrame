@@ -42,7 +42,7 @@ const CueView = (() => {
     action('backBtn','返回','back');
     action('historyBtn','本地历史','timecode');
     action('settingsBtn','设置','variables');
-    for(const [id,label,name] of [['compactBtn','桌面气泡','toolbar'],['minBtn','收起到托盘','minus'],['exitBtn','关闭','close']])
+    for(const [id,label,name] of [['minBtn','收起为气泡','minus'],['exitBtn','关闭面板','close']])
       action(id,label,name).classList.add('native');
     const shot=command('截图标注','cf-shot'),video=command('录屏讲解','cf-record');
     shot.dataset.act='shot';video.dataset.act='video';
@@ -62,6 +62,8 @@ const CueView = (() => {
     action('refresh','刷新输入设备','reset');
     textButton('permission','Windows 麦克风权限','external','quiet');
     action('allFiles','打开目录','folder');
+    textButton('clearHistory','清理未固定','remove','quiet').disabled=true;
+    textButton('moreHistory','加载更多','','quiet').hidden=true;
     action('reveal','打开文件位置','folder');
     const discard=action('discardBtn','丢弃','remove');
     const retry=action('retry','重新采集','reset');
@@ -88,6 +90,81 @@ const CueView = (() => {
       if(!dialog.open)closed?.(value);
     }});
     dialog.id=id;dialog.show(origin);
+  }
+  // Keep one local decoder alive at most. Only the reduced canvas stays in the
+  // list, so a recording is never kept open for the lifetime of a row.
+  function thumbnails(){
+    const sources=new WeakMap(),queue=new Map(),cache=new Map();
+    const key=item=>item.name+':'+item.revision;
+    let active=null;
+    const observer=new IntersectionObserver(entries=>{
+      for(const {target,isIntersecting} of entries){
+        const item=sources.get(target);
+        if(isIntersecting&&target.isConnected&&item)queue.set(target,item);
+        else queue.delete(target);
+      }
+      if(active&&!queue.has(active.box))active.cancel();
+      pump();
+    },{rootMargin:'100px 0px'});
+    function pump(){
+      if(active||!queue.size)return;
+      const [box,item]=queue.entries().next().value;
+      const media=document.createElement(item.video?'video':'img');
+      const timer=setTimeout(()=>finish(),5000);
+      active={box,cancel:()=>finish(true)};
+      function finish(cancelled=false){
+        clearTimeout(timer);
+        media.onerror=media.onload=media.onloadeddata=media.onseeked=null;
+        media.removeAttribute('src');
+        if(item.video)media.load();
+        if(!cancelled)observer.unobserve(box);
+        queue.delete(box);active=null;
+        queueMicrotask(pump);
+      }
+      function paint(){
+        try{
+          const w=media.videoWidth||media.naturalWidth,h=media.videoHeight||media.naturalHeight;
+          if(!w||!h||!box.isConnected)return;
+          const canvas=document.createElement('canvas'),scale=Math.min(160/w,96/h,1);
+          canvas.width=Math.max(1,Math.round(w*scale));canvas.height=Math.max(1,Math.round(h*scale));
+          const context=canvas.getContext('2d');
+          context.imageSmoothingQuality='high';
+          context.drawImage(media,0,0,canvas.width,canvas.height);
+          box.replaceChildren(canvas);
+          cache.set(key(item),canvas);
+          if(cache.size>48)cache.delete(cache.keys().next().value);
+        }catch{/* A missing or damaged file keeps its media icon. */}
+        finally{finish()}
+      }
+      media.onerror=()=>finish();
+      if(item.video){
+        media.muted=true;media.preload='auto';media.playsInline=true;
+        media.onloadeddata=()=>{
+          const at=Math.min(.4,media.duration*.15);
+          if(!(at>.04))return paint();
+          media.onseeked=paint;
+          media.currentTime=at;
+        };
+      }else{
+        media.decoding='async';media.onload=paint;
+      }
+      media.src=item.url;
+    }
+    function stop(){
+      observer.disconnect();queue.clear();active?.cancel();
+    }
+    function reset(items){
+      stop();
+      const keep=new Set(items.map(key));
+      for(const id of cache.keys())if(!keep.has(id))cache.delete(id);
+    }
+    function watch(box,item){
+      if(!item.url||!item.revision)return;
+      const prior=cache.get(key(item));
+      if(prior){box.replaceChildren(prior);return}
+      sources.set(box,item);observer.observe(box);
+    }
+    return {stop,reset,watch};
   }
   function pinState(button,pinned,days){
     button.setAttribute('aria-label',pinned?'取消固定':'固定保存');
@@ -177,5 +254,5 @@ const CueView = (() => {
       host.replaceChildren();host.hidden=true;viewer.removeAttribute('tabindex');
     };
   }
-  return {setup,place,action,command,textButton,glyph,pinState,ask,transport,useLocalFonts};
+  return {setup,place,action,command,textButton,glyph,pinState,ask,transport,useLocalFonts,thumbnails};
 })();

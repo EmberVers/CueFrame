@@ -91,8 +91,51 @@ struct Harness {
                 "offscreen launcher not recovered");
         require(open(true) && owner.compact && state() == InstanceGate::bubble, "could not open bubble");
         require(open() && !owner.compact && state() == InstanceGate::window, "could not expand launcher");
+        auto visibleBubble = [&] {
+            auto style = GetWindowLongPtrW(host, GWL_EXSTYLE);
+            return state() == InstanceGate::bubble && owner.compact && !owner.closing && IsWindowVisible(host) &&
+                   !IsIconic(host) && (style & WS_EX_TOOLWINDOW) && (style & WS_EX_TOPMOST) &&
+                   !(style & WS_EX_APPWINDOW);
+        };
+        SendMessageW(host, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+        require(visibleBubble(), "system minimize lost the bubble");
+        SendMessageW(host, WM_CLOSE, 0, 0);
+        SendMessageW(host, WM_SYSCOMMAND, SC_CLOSE, 0);
+        require(visibleBubble(), "repeated close exited the bubble");
+        RECT original{};
+        GetWindowRect(host, &original);
+        auto wa = workArea(original);
+        SetWindowPos(host, nullptr, wa.left + 41, wa.top + 63, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
+        SendMessageW(host, WM_EXITSIZEMOVE, 0, 0);
+        RECT moved{}, returned{};
+        GetWindowRect(host, &moved);
+        require(moved.left == wa.left + 41 && moved.top == wa.top + 63, "bubble drag snapped back");
+        Studio restored;
+        restored.loadBubble();
+        require(restored.bubbleAnchor && restored.bubbleAnchor->x == moved.left &&
+                    restored.bubbleAnchor->y == moved.top,
+                "bubble position lost during restart");
+        require(open() && !(GetWindowLongPtrW(host, GWL_EXSTYLE) & WS_EX_TOPMOST), "expanded panel still floats");
+        SendMessageW(host, WM_CLOSE, 0, 0);
+        GetWindowRect(host, &returned);
+        require(visibleBubble() && EqualRect(&moved, &returned), "close moved the bubble");
+        owner.bubbleAnchor = POINT{-700000, 900000};
+        SendMessageW(host, WM_DISPLAYCHANGE, 0, 0);
+        GetWindowRect(host, &returned);
+        auto area = workArea(returned);
+        require(visibleBubble() && area.left <= returned.left && area.top <= returned.top &&
+                    area.right >= returned.right && area.bottom >= returned.bottom,
+                "lost bubble after display change");
+        owner.bubbleAnchor = restored.bubbleAnchor;
+        require(open() && !owner.compact, "could not reopen");
         ShowWindow(host, SW_MINIMIZE);
+        MSG restore{};
+        while (PeekMessageW(&restore, host, WM_APP, 0xbfff, PM_REMOVE))
+            DispatchMessageW(&restore);
+        GetWindowRect(host, &returned);
+        require(visibleBubble() && EqualRect(&moved, &returned), "direct Windows minimize left no bubble");
         require(open() && !IsIconic(host), "minimized launcher not restored");
+        doc["bubble"] = "close, Alt+F4, system and direct minimize, topmost, position, monitor recovery";
         ShowWindow(host, SW_HIDE);
         owner.overlay = owner.makeOverlay();
         owner.overlay->sheet.resize(width(desktop()), height(desktop()));
@@ -245,11 +288,12 @@ struct Harness {
                 require(actual == signal, "WM_PAINT missed the primary button");
             }
         };
-        // A tray shortcut starts the picker without raising the main window.
+        // A bubble shortcut starts the picker without raising the main window.
         // Compose a before/after reference strictly from our synthetic backing
         // image and the picker surfaces. No desktop DC is read here.
         {
-            owner.tucked = true;
+            owner.collapse(true);
+            ShowWindow(host, SW_HIDE);
             owner.overlay = owner.makeOverlay();
             auto& picker = *owner.overlay;
             Surface sampleFrame(1100, 620);
@@ -293,13 +337,22 @@ struct Harness {
             SendMessageW(picker.rootWnd, WM_KEYDOWN, VK_ESCAPE, 0);
             require(!picker.shade.handle() && owner.result && owner.result->path.empty(),
                     "Esc left a backdrop or a capture");
+            SetActiveWindow(sample);
+            require(GetActiveWindow() == sample, "paste target unavailable");
             owner.endCapture();
-            require(state() == InstanceGate::tray && !IsWindowVisible(host),
-                    "cancelled shortcut unexpectedly showed the launcher");
-            require(open(true) && owner.compact && !owner.tucked, "bubble not recovered from tray");
-            require(open() && !owner.compact, "could not expand after tray");
+            require(GetActiveWindow() == sample, "bubble activated over the paste target on cancel");
+            GetWindowRect(host, &returned);
+            require(visibleBubble() && EqualRect(&moved, &returned), "cancel did not return to the same bubble");
+            require(open(true) && visibleBubble(), "repeat activation lost the bubble");
+            require(open() && !owner.compact, "could not expand after cancel");
             ShowWindow(host, SW_HIDE);
-            doc["trayCancel"] = true;
+            doc["bubbleCancel"] = true;
+            SetActiveWindow(sample);
+            owner.completeCopy();
+            require(GetActiveWindow() == sample && visibleBubble(), "copy completion took focus or lost the bubble");
+            doc["copyKeptFocus"] = true;
+            require(open(), "could not expand after auto-copy");
+            ShowWindow(host, SW_HIDE);
         }
         // Export an odd-sized synthetic crop through the real canvas, tool
         // hit testing and PNG writer. Neither the handles nor the bar belong in it.

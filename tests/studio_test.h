@@ -27,6 +27,11 @@ struct StudioProbe {
         WNDCLASSEXW wc{sizeof(wc)};
         wc.hInstance = GetModuleHandleW(nullptr);
         wc.lpfnWndProc = Studio::dispatch;
+        // A pre-gate build really did exit on WM_CLOSE.
+        if (legacy)
+            wc.lpfnWndProc = [](HWND h, UINT msg, WPARAM wp, LPARAM lp) -> LRESULT {
+                return Studio::dispatch(h, msg == WM_CLOSE ? InstanceGate::retire : msg, wp, lp);
+            };
         wc.lpszClassName = legacy ? L"CueFrame.Test.Legacy" : InstanceGate::windowClass();
         RegisterClassExW(&wc);
         auto h = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wc.lpszClassName, L"Test", WS_POPUP, -2500,
@@ -68,7 +73,7 @@ struct StudioProbe {
                 last = state;
             }
             if (fs::exists(root / L"stop"))
-                PostMessageW(h, WM_CLOSE, 0, 0);
+                PostMessageW(h, InstanceGate::retire, 0, 0);
             Sleep(10);
         }
         require(!IsWindow(h), "instance did not retire");
@@ -143,7 +148,90 @@ struct StudioProbe {
         spin([&]() { return finished; }, "no preview");
         check(result, "webview capture error");
     }
+    static void checkCleanup(Studio& s, const fs::path& dir, const fs::path& movie, json& doc) {
+        require(data() == dir / L"web-sandbox", "cleanup outside isolated WebView data");
+        const auto png = dir / L"select.png";
+        auto make = [&](wstring stamp, bool video = false, bool pin = false) {
+            auto file = clips() / (L"CueFrame-" + stamp + L"-235959-" + wide(token().substr(0, 8)) +
+                                   (video ? L".mp4" : L".png"));
+            fs::copy_file(video ? movie : png, file);
+            return keep(file, pin);
+        };
+        auto video = make(L"20991230", true), image = make(L"20991229");
+        auto pinned = make(L"20991228", false, true);
+        auto legacy = clips() / (L"CueFrame-20991227-235959-" + wide(token().substr(0, 8)) + L".png");
+        fs::copy_file(png, legacy);
+        auto draft = clipName(false);
+        fs::copy_file(png, draft);
+        vector<fs::path> batch;
+        for (int i = 0; i < 31; ++i)
+            batch.push_back(make(L"20991224"));
+        auto tail = make(L"20010101");
+        s.history();
+        spin(
+            [&] {
+                return script(s, LR"(['.png','.mp4'].every(ext=>{
+            const row=document.querySelector('#recent [data-name$="'+ext+'"]');
+            const c=row?.querySelector('.history-thumb canvas');
+            return c&&c.width>1&&c.width<=160&&c.height>1&&c.height<=96&&c.getBoundingClientRect().width>40
+        }))") == true;
+            },
+            "PNG or MP4 thumbnail did not render");
+        require(script(s, LR"(document.querySelectorAll('.history-entry').length===30 &&
+                !document.querySelector('#moreHistory').hidden && !document.querySelector('#clearHistory').disabled &&
+                !document.querySelector('#recent video'))") == true,
+                "history batch or thumbnail playback incorrect");
+        snap(s, dir / L"actual-history.png");
+        auto ask = [&] {
+            script(s, L"document.getElementById('clearHistory').click()");
+            spin([&] { return s.confirming; }, "cleanup did not request a single confirmation");
+            require(script(s, L"document.querySelectorAll('dialog[open]').length===1 && "
+                              L"document.getElementById('cleanupDialog').open") == true,
+                    "wrong confirmation opened");
+        };
+        auto confirm = [&] {
+            script(
+                s,
+                LR"(Array.from(document.querySelectorAll('#cleanupDialog button')).find(b=>b.textContent==='永久删除').click())");
+            spin([&] { return !s.confirming; }, "cleanup confirmation never closed");
+            delay(180);
+        };
+        ask();
+        snap(s, dir / L"actual-cleanup.png");
+        script(s, L"document.querySelector('#cleanupDialog [autofocus]').click()");
+        spin([&] { return !s.confirming; }, "cleanup cancel did not close");
+        require(fs::exists(video) && fs::exists(image) && fs::exists(tail), "cancelled cleanup changed files");
+        ask();
+        editSaved(image, lookup(image).revision, SavedAction::pin);
+        confirm();
+        require(fs::exists(video) && fs::exists(tail) && fs::exists(image), "stale cleanup proceeded after pin");
+        auto locked = CreateFileW(tail.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                  OPEN_EXISTING, 0, nullptr);
+        require(locked != INVALID_HANDLE_VALUE, "could not simulate a file in use");
+        ask();
+        confirm();
+        CloseHandle(locked);
+        require(!fs::exists(video) &&
+                    std::none_of(batch.begin(), batch.end(), [](auto& file) { return fs::exists(file); }) &&
+                    fs::exists(tail) &&
+                    script(s, L"document.getElementById('toast').textContent.includes('未能删除')") == true,
+                "partial cleanup missed off-page files or hid a blocked file");
+        ask();
+        confirm();
+        require(!fs::exists(tail) && fs::exists(legacy) && isDraft(draft) && lookup(image).life == Life::pinned &&
+                    lookup(pinned).life == Life::pinned &&
+                    script(s, L"document.getElementById('clearHistory').disabled") == true,
+                "cleanup crossed protection boundary or left an unpinned file");
+        doc["thumbnails"] = "real local PNG and MP4 decoded into small canvases";
+        doc["cleanup"] = "34 unpinned, cancellation, changed set, off-page rows, partial failure, retry and "
+                         "pin/draft/legacy protection";
+        // Tear down just this synthetic fixture after verifying the protected files.
+        discard(draft);
+        for (auto& file : {legacy, pinned, image})
+            editSaved(file, lookup(file).revision, SavedAction::erase);
+    }
     static void test(const fs::path& dir, json& doc) {
+        setTestRoot(dir / L"web-sandbox");
         // Keep storage tests' deliberately empty bindings out of the UI fixture.
         fs::remove(data() / L"shortcuts.json");
         Studio s;
@@ -173,8 +261,9 @@ struct StudioProbe {
         delay(200);
         snap(s, dir / L"actual-home.png");
         // The test registers just one short-lived shell icon. Only this
-        // non-activating WebView is hidden/restored; no global input.
+        // non-activating WebView changes size; no global input.
         s.installTray();
+        SetTimer(window, 5, 1800, nullptr);
         NOTIFYICONIDENTIFIER icon{sizeof(icon)};
         icon.hWnd = window;
         icon.uID = InstanceGate::trayId;
@@ -182,11 +271,55 @@ struct StudioProbe {
         auto hasIcon = [&]() { return SUCCEEDED(Shell_NotifyIconGetRect(&icon, &iconRect)); };
         spin([&] { return s.trayActive && s.trayV4 && hasIcon(); }, "shell icon missing");
         require(s.taskbarCreated != 0, "no Explorer restart handler");
-        script(s, L"document.getElementById('minBtn').click()");
-        spin([&] { return s.tucked && !IsWindowVisible(window); }, "minimize did not hide to tray");
-        require(SendMessageW(window, InstanceGate::inspect, 0, 0) == InstanceGate::tray && hasIcon() &&
-                    !IsIconic(window),
-                "tray-only state missing");
+        auto bubbleVisible = [&] {
+            return s.compact && IsWindowVisible(window) && !IsIconic(window) && !s.closing &&
+                   (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST);
+        };
+        auto checkMenu = [&](const wchar_t* label, bool allowed = true) {
+            auto menu = s.trayMenu();
+            wchar_t first[80]{}, last[80]{};
+            GetMenuStringW(menu, 0, first, 80, MF_BYPOSITION);
+            GetMenuStringW(menu, 2, last, 80, MF_BYPOSITION);
+            bool ok = GetMenuItemCount(menu) == 3 && GetMenuItemID(menu, 0) == UINT(Studio::TrayChoice::toggle) &&
+                      GetMenuItemID(menu, 2) == UINT(Studio::TrayChoice::quit) && wstring(first) == label &&
+                      wstring(last) == L"退出 CueFrame" &&
+                      ((GetMenuState(menu, 2, MF_BYPOSITION) & MF_GRAYED) == 0) == allowed;
+            DestroyMenu(menu);
+            require(ok, "tray menu lost the only exit or offered hiding the bubble");
+        };
+        checkMenu(L"收起为气泡");
+        script(s, L"document.getElementById('settingsBtn').click();document.getElementById('minBtn').click()");
+        spin(bubbleVisible, "minimize lost the floating bubble");
+        require(SendMessageW(window, InstanceGate::inspect, 0, 0) == InstanceGate::bubble && hasIcon(),
+                "missing bubble or tray");
+        delay(180);
+        require(script(s, LR"(!document.getElementById('compactBtn') && document.body.classList.contains('mini') &&
+                 !document.getElementById('bubble').hidden && document.querySelectorAll('#bubble button').length===3 &&
+                 [...document.querySelectorAll('#bubble button,#drag')].every(b=>{let r=b.getBoundingClientRect();
+                   return r.width>=15 && r.height>=25 && r.top>=0 && r.bottom<=innerHeight && r.left>=0 && r.right<=innerWidth &&
+                     b.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))}))") == true,
+                "bubble commands missing, cropped or obscured");
+        snap(s, dir / L"actual-bubble.png");
+        require(bubbleVisible(), "bubble lost topmost after paint");
+        SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        require(!bubbleVisible() && s.compact && IsWindowVisible(window),
+                "test could not demote the floating window");
+        spin(bubbleVisible, "floating state did not recover after demotion");
+        doc["minimize"] = "visible, interactive, topmost restored without activation";
+        checkMenu(L"打开 CueFrame");
+        script(s, L"document.getElementById('expandBtn').click()");
+        spin([&] { return !s.compact; }, "bubble expansion failed");
+        require(script(s, L"!document.getElementById('prefs').hidden") == true, "minimize lost preferences page");
+        script(s, L"document.getElementById('exitBtn').click()");
+        spin(bubbleVisible, "panel close exited instead of showing bubble");
+        s.trayChoice(Studio::TrayChoice::toggle);
+        require(!s.compact && script(s, L"!document.getElementById('home').hidden") == true,
+                "panel close did not reset home");
+        s.receive({{"action", "quitDecision"}, {"confirmed", true}});
+        s.trayChoice(Studio::TrayChoice::toggle);
+        SendMessageW(window, WM_SYSCOMMAND, SC_CLOSE, 0);
+        SendMessageW(window, WM_CLOSE, 0, 0);
+        require(bubbleVisible(), "ordinary close quit the process");
         // Mimic Explorer losing just our icon and broadcasting its restart.
         NOTIFYICONDATAW removed{sizeof(removed)};
         removed.hWnd = window;
@@ -194,17 +327,16 @@ struct StudioProbe {
         require(Shell_NotifyIconW(NIM_DELETE, &removed), "fixture icon was not registered");
         SendMessageW(window, s.taskbarCreated, 0, 0);
         SendMessageW(window, s.taskbarCreated, 0, 0);
-        require(s.trayActive && hasIcon() && !IsWindowVisible(window),
-                "shell restart lost the icon or opened the window");
+        require(s.trayActive && hasIcon() && bubbleVisible(), "shell restart lost the icon or the bubble");
         SendMessageW(window, Studio::trayMessage, 0, MAKELPARAM(NIN_SELECT, icon.uID));
-        require(!s.tucked && IsWindowVisible(window), "icon click did not restore the launcher");
+        require(!s.compact && IsWindowVisible(window), "icon click did not restore the launcher");
         SendMessageW(window, WM_SYSCOMMAND, SC_MINIMIZE, 0);
-        require(s.tucked && !IsWindowVisible(window), "system minimize did not tuck the launcher");
+        require(bubbleVisible(), "system minimize did not leave the bubble");
         SendMessageW(window, Studio::trayMessage, 0, MAKELPARAM(NIN_KEYSELECT, icon.uID));
-        require(!s.tucked && IsWindowVisible(window), "keyboard tray activation failed");
+        require(!s.compact && IsWindowVisible(window), "keyboard tray activation failed");
         s.removeTray();
         require(!hasIcon(), "icon remained after removal");
-        doc["tray"] = "registered, hidden, shell recreation, mouse, keyboard, removed";
+        doc["tray"] = "registered, bubble, shell recreation, mouse, keyboard, removed";
         doc["typefaces"] =
             script(s, LR"(Array.from(document.fonts).filter(f=>f.status==='loaded').map(f=>f.family+' '+f.weight))");
         doc["gate"] = script(
@@ -248,6 +380,17 @@ struct StudioProbe {
         require(script(s, L"document.getElementById('comparison').hidden") == false,
                 "a session lock did not finish the test recording");
         doc["auditionLock"] = true;
+        script(s, L"document.getElementById('dismissTest').click()");
+        s.fixture = std::make_unique<QuietSine>();
+        script(s, L"document.getElementById('checkMic').click()");
+        spin([&] { return s.testing; }, "synthetic audition missing");
+        delay(280);
+        script(s, L"document.getElementById('minBtn').click()");
+        spin([&] { return bubbleVisible() && !s.testing; }, "bubble kept microphone audition running");
+        s.revealLauncher(false);
+        delay(150);
+        require(script(s, L"!document.getElementById('comparison').hidden") == true, "minimize lost short audition");
+        doc["auditionMinimize"] = true;
         script(s, L"document.getElementById('dismissTest').click()");
         script(s, L"document.getElementById('settingsBtn').click();document.querySelector('#prefTabs "
                   L"[aria-label=快捷键]').click()");
@@ -365,6 +508,20 @@ struct StudioProbe {
                    LR"(!document.querySelector('video').paused && document.querySelector('video').currentTime>0)") ==
                 true,
             "preview playback failed");
+        SendMessageW(window, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+        spin(bubbleVisible, "playing video prevented minimize");
+        delay(180);
+        require(
+            script(s,
+                   LR"(document.querySelector('video').paused && document.querySelector('video').currentTime>0)") ==
+                    true &&
+                s.current == draft && fs::exists(draft),
+            "minimize did not pause and preserve the preview");
+        s.revealLauncher(false);
+        script(s, LR"(document.querySelector('#transport [aria-label=播放]').click())");
+        delay(210);
+        require(script(s, LR"(!document.querySelector('video').paused)") == true, "preview did not resume on demand");
+        doc["previewMinimize"] = true;
         script(
             s,
             LR"(document.querySelector('#transport [aria-label=暂停]').click();document.querySelector('#transport [role=slider]').dispatchEvent(new KeyboardEvent('keydown',{key:'End',bubbles:true})))");
@@ -409,6 +566,12 @@ struct StudioProbe {
         auto state = readJson(receipt(s.ticket));
         require(state.value("state", "") == "selected", "draft delivery not requested");
         auto saved = s.current;
+        s.receive({{"action", "close"}});
+        checkMenu(L"打开 CueFrame", false);
+        s.trayChoice(Studio::TrayChoice::quit);
+        require(bubbleVisible() && s.waitingAck && s.current == saved, "close or quit disturbed a pending delivery");
+        s.receive({{"action", "compact"}, {"value", false}});
+        require(!s.compact, "could not restore pending delivery");
         s.receive({{"action", "open"}, {"name", "replaced.png"}});
         require(s.current == saved, "awaiting acknowledgment accepted a new selection");
         writeFile(receipt(s.ticket), json{{"state", "delivered"}, {"name", "wrong.mp4"}}.dump());
@@ -432,6 +595,18 @@ struct StudioProbe {
         fs::copy_file(wide(movie), draft2);
         s.display(draft2);
         delay(320);
+        script(s, L"document.getElementById('exitBtn').click()");
+        spin(bubbleVisible, "close with unsaved work lost the bubble");
+        require(s.current == draft2 && fs::exists(draft2) &&
+                    script(s, L"!document.querySelector('dialog[open]')") == true,
+                "ordinary close discarded work or prompted to save");
+        s.trayChoice(Studio::TrayChoice::quit);
+        delay(150);
+        require(!s.compact && s.quitPending && script(s, L"document.getElementById('decision').open") == true,
+                "tray quit skipped draft protection");
+        script(s, L"document.getElementById('decision').close('')");
+        spin([&] { return !s.quitPending; }, "cancel did not withdraw quit request");
+        require(!s.closing && fs::exists(draft2), "cancel exited or lost draft");
         script(s, L"document.getElementById('backBtn').click()");
         delay(120);
         require(script(s, L"document.getElementById('decision').open") == true,
@@ -472,6 +647,14 @@ struct StudioProbe {
         script(s, L"document.querySelector('#deleteDialog button[autofocus]').click()");
         spin([&]() { return !s.confirming; }, "delete confirmation did not close");
         require(fs::exists(old) && s.current.empty(), "cancel deleted a recording");
+        script(s, L"testRow().querySelector('.history-remove').click()");
+        spin([&] { return s.confirming; }, "delete confirmation not present");
+        SendMessageW(window, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+        spin([&] { return bubbleVisible() && !s.confirming; }, "delete dialog covered the bubble");
+        require(fs::exists(old) && script(s, L"!document.querySelector('dialog[open]')") == true,
+                "collapse did not safely cancel deletion");
+        s.revealLauncher(false);
+        delay(120);
         script(s, L"testRow().querySelector('.history-open').click()");
         spin([&]() { return s.current == old; }, "main row no longer previews");
         delay(400);
@@ -481,13 +664,26 @@ struct StudioProbe {
         script(s, L"testRow().querySelector('.history-remove').click();Array.from(document.querySelectorAll('#"
                   L"deleteDialog button')).find(b=>b.textContent==='永久删除').click()");
         spin([&]() { return !fs::exists(old); }, "history delete did not release MP4");
+        spin([&] { return !s.confirming; }, "history deletion left the tray exit blocked");
         delay(160);
         require(script(s, L"!testRow()") == true && s.current.empty() && fs::exists(saved),
                 "history stale or unrelated clip removed");
         doc["history"] = "pin, unpin, cancel, preview, back and removal from WebView2 passed";
         doc["activation"] = "new panel isolated; confirmation protected";
-        s.shutdown();
-        DestroyWindow(window);
+        editSaved(saved, lookup(saved).revision, SavedAction::pin);
+        checkCleanup(s, dir, wide(movie), doc);
+        require(lookup(saved).life == Life::pinned, "pinned recording disappeared");
+        editSaved(saved, lookup(saved).revision, SavedAction::erase);
+        s.installTray();
+        spin(hasIcon, "tray was not restored for exit");
+        s.receive({{"action", "close"}});
+        spin(bubbleVisible, "final panel close lost bubble");
+        checkMenu(L"打开 CueFrame");
+        s.trayChoice(Studio::TrayChoice::quit);
+        require(s.closing && !s.quitPending, "tray exit refused an idle bubble");
+        spin([&] { return !IsWindow(window); }, "tray exit did not destroy the window");
+        require(!hasIcon() && !s.trayActive && s.closing, "tray exit left the icon");
+        doc["exit"] = "tray only, draft cancellation protected, pending delivery protected";
     }
 };
 } // namespace cf

@@ -61,7 +61,8 @@ def panel(page,html):
   expect(f.locator('#micInfo')).to_contain_text('+13')
  for f in (a,b):
   assert f.get_by_role('radio').count()==7
-  assert not f.locator('#compactBtn').is_visible()
+  assert f.locator('#compactBtn').count()==0
+  assert not f.locator('#minBtn').is_visible() and not f.locator('#exitBtn').is_visible()
   assert f.locator('body').evaluate("el=>el.scrollWidth<=el.clientWidth")
  out=root/'build'/'ui'
  out.mkdir(parents=True,exist_ok=True)

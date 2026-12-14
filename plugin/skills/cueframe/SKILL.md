@@ -16,9 +16,9 @@ description: Open CueFrame for user-controlled Windows screenshots, annotated sc
 - 用户要找回、直接打开录屏气泡时，用 cueframe_open，view 为 bubble。要主窗口用 window。检查返回的 state 和 window。opened 表示窗口已显示，reviewing 表示选区待确认，recording 或 paused 表示已找回工具条。遇到旧版 capture 状态时保留当前操作，不要强制退出或把创建进程成功当作气泡已显示。没有工具更新时可在对应插件目录运行 `bin/CueFrame.exe --cli open bubble`。
 
 - 查看设置和六个键位用 cueframe_settings。改键用 cueframe_set_hotkey，action 可选 screenshot、record、freeze、pause、finish、draw，binding 如 Ctrl+Alt+J，空字符串清空。冲突会保留原绑定。改完读回核对。
-- `window.state=tray` 表示已收起到通知区域，仍可用快捷键。单击托盘图标恢复上次的窗口或气泡。用 `cueframe_open` 可以直接找回。`window.trayIcon` 表示 Windows 是否能定位图标，`window.toolWindow` 表示是否使用免任务栏按钮的窗口样式。
+- 最小化保留面板页面，× 或 Alt+F4 关闭面板，两者都收起为置顶气泡。普通复制完成或取消框选也回到气泡。退出需右键单击通知区域图标并选择「退出 CueFrame」。旧版的 `window.state=tray` 表示仅显示通知区域图标，可用 `cueframe_open` 找回。`window.trayIcon` 表示 Windows 是否能定位图标，`window.toolWindow` 表示是否使用免任务栏按钮的窗口样式。
 - 框选后在录屏工具条开关麦克风、系统声音或选择帧率只影响本次。远程画面排障时区分接口版本和 `window.version`，后者是交互窗口的实际版本。若系统无法过滤固定区域，可重选后单击目标窗口，用「跟随窗口」录制。
 - cueframe_set_preference 每次设置一个 key 和 value。帧率 fps 选 15、30、45、60。画质 quality 为 0、1、2，从节省到高清。增益 gain 为 0 到 30 dB，系统音量 systemVolume 为 0 到 100。最长边 maxEdge 为 0、1280、1920、2560，0 表示原始尺寸优先。mic、system、enhance、follow、cursor 为布尔值。retentionDays 选 1、3、7、14、30、90。未在运行时设置会在下次启动加载。
 - 用户要求时用 cueframe_history 按 offset 和 limit 查询文件名、大小、固定和到期状态。按文件名固定或取消固定用 cueframe_manage_history 的 pin 或 unpin 和 name。禁止通过手动改索引或外部文件删除替代这些接口。
-- 用户明确要求删除一项用 delete 和 name，清理历史用 clean。默认保留旧版和固定素材。只清过期项加 expiredOnly。仅当用户明确包含固定项时加 includePinned。先省略 apply，核对 count、protected、sample。若已有清晰的删除授权且范围吻合，以相同参数加 apply 等于返回的 token 完成，再核对 deleted 和 failed。预览范围改变时重新核对。不要对预览请求执行删除。未保存的草稿不在管理范围。
+- 历史页「清理未固定」覆盖所有分页中的未固定截图和录屏，确认前显示数量和总大小。用户明确要求删除一项用 delete 和 name，清理历史用 clean。默认保留旧版和固定素材。只清过期项加 expiredOnly。仅当用户明确包含固定项时加 includePinned。先省略 apply，核对 count、protected、sample。若已有清晰的删除授权且范围吻合，以相同参数加 apply 等于返回的 token 完成，再核对 deleted 和 failed。预览范围改变时重新核对。不要对预览请求执行删除。未保存的草稿不在管理范围。
 - 当前对话没有加载管理工具时，优先用此技能目录下相对路径 `../../bin/CueFrame.exe`，或在开始菜单快捷方式的 TargetPath 取到最新版。PowerShell 用 `& $exe --cli help | ConvertFrom-Json` 查看命令，`status` 核对版本。命令行和 MCP 使用同一套数据及确认逻辑，勿重复操作。

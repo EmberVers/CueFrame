@@ -11,11 +11,14 @@ class Studio {
     MediaClipboard clipboard;
     HWND hwnd = nullptr;
     static constexpr UINT trayMessage = WM_APP + 36, trayTimer = 6;
-    bool trayActive = false, trayV4 = false, tucked = false;
+    bool trayActive = false, trayV4 = false, quitPending = false;
+    enum class TrayChoice : UINT { toggle = 1, quit };
     UINT taskbarCreated = 0;
     void installTray();
     void removeTray();
-    void hideToTray();
+    HMENU trayMenu() const;
+    void trayChoice(TrayChoice choice);
+    void quitFromTray();
     void trayAction(WPARAM wp, LPARAM lp);
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2> web;
@@ -27,6 +30,7 @@ class Studio {
     Settings config;
     bool compact = false, initial = true, waitingAck = false, draftDone = false, webReady = false;
     RECT expanded{}, beforeFullscreen{};
+    std::optional<POINT> bubbleAnchor;
     bool fullscreen = false, requestBubble = false, reopening = false;
     std::optional<CaptureType> captureFonts;
     std::unique_ptr<Overlay> overlay;
@@ -47,7 +51,12 @@ class Studio {
     void revealLauncher(bool asBubble);
     void post(json j);
     void send(const json& j);
-    void collapse(bool asBubble);
+    void collapse(bool asBubble, bool dismiss = false);
+    RECT bubbleRect() const;
+    void placeBubble();
+    void ensureFloating();
+    void rememberBubble();
+    void loadBubble();
     void display(const fs::path& p, json info = json::object());
     void history(const string& changed = {});
     std::unique_ptr<Overlay> makeOverlay();
@@ -62,7 +71,6 @@ class Studio {
     void refreshKeys();
     void releaseKeys();
     void syncTicket();
-    void checkClose();
     void keepCurrent(bool pinned);
     void updateClip();
     void save();

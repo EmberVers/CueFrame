@@ -2,13 +2,14 @@
 #include "gate_tokens.h"
 #include "version.h"
 #include "plugin.h"
+#include "controls.h"
 #include "instance.h"
 #include <shlwapi.h>
 #include <wtsapi32.h>
 namespace cf {
 using Microsoft::WRL::Callback;
 static constexpr UINT packet = WM_APP + 26, completed = WM_APP + 27, exitNow = WM_APP + 28;
-static constexpr UINT refreshMessage = WM_APP + 29;
+static constexpr UINT refreshMessage = WM_APP + 29, restoreBubble = WM_APP + 37;
 #ifdef CUEFRAME_CHECKS
 static constexpr auto keyMarker = L"CueFrame.Test.Keys.1";
 #else
@@ -42,20 +43,6 @@ static void makeDark(HWND h) {
     if (FAILED(DwmSetWindowAttribute(h, 20, &yes, sizeof(yes))))
         DwmSetWindowAttribute(h, 19, &yes, sizeof(yes));
 }
-static json clipInfo(const fs::path& p) {
-    auto size = fs::file_size(p);
-    auto life = lookup(p);
-    bool draft = life.life == Life::draft;
-    return {{"name", utf8(p.filename().native())},
-            {"bytes", size},
-            {"video", p.extension() == L".mp4"},
-            {"draft", draft},
-            {"expires", life.expires},
-            {"pinned", !draft && life.life != Life::expiring},
-            {"revision", life.revision},
-            {"url", string(draft ? "https://drafts.cueframe.invalid/" : "https://clips.cueframe.invalid/") +
-                        utf8(p.filename().native())}};
-}
 void Studio::send(const json& j) {
     if (!web)
         return;
@@ -80,37 +67,103 @@ void Studio::save() {
     LocalGuard guard(L"Local\\CueFrame.Preferences.1");
     writeFile(data() / L"settings.json", config.serialize().dump(2));
 }
-void Studio::collapse(bool asBubble) {
-    if (asBubble == compact || fullscreen)
-        return;
-    if (asBubble && (waitingAck || isDraft(current)))
-        return;
-    compact = asBubble;
-    auto dpi = GetDpiForWindow(hwnd);
-    auto u = [&](int v) { return MulDiv(v, dpi, 96); };
-    RECT dest;
-    if (asBubble) {
-        GetWindowRect(hwnd, &expanded);
-        auto wa = workArea(expanded);
-        // G.A.T.E floating toolbar: grip, three fields and one separator.
-        constexpr int w = gate::inset + 3 * gate::field + 8 * gate::space + 3 * gate::lineWidth;
-        constexpr int h = gate::field + 2 * (gate::space + gate::lineWidth);
-        auto outward = [dpi](int value) { return int((value * dpi + 95) / 96); };
-        auto right = wa.right - u(gate::inset);
-        dest = rect(right - outward(w),
-                    clamp<int>(expanded.top + u(80), wa.top, wa.bottom - outward(h) - u(gate::inset)), outward(w),
-                    outward(h));
-        SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
-
-    } else {
-        dest = expanded;
-        SetWindowRgn(hwnd, nullptr, FALSE);
-        SetWindowLongPtrW(hwnd, GWL_STYLE, frameStyle | WS_VISIBLE);
-    }
-    SetWindowPos(hwnd, asBubble ? HWND_TOPMOST : HWND_NOTOPMOST, dest.left, dest.top, width(dest), height(dest),
-                 SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+// A single window alternates between the panel and its floating controls.
+// Never move keyboard focus away from the target of a pending paste.
+RECT Studio::bubbleRect() const {
+    const auto dpi = GetDpiForWindow(hwnd);
+    auto outward = [dpi](int v) { return int((v * dpi + 95) / 96); };
+    const int w = outward(gate::inset + 3 * gate::field + 8 * gate::space + 3 * gate::lineWidth);
+    const int h = outward(gate::field + 2 * (gate::space + gate::lineWidth));
+#ifdef CUEFRAME_CHECKS
+    // Non-activating WebView tests stay outside the interactive desktop.
+    if (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE)
+        return rect(expanded.left, expanded.top, w, h);
+#endif
+    const auto wa = workArea(bubbleAnchor ? rect(bubbleAnchor->x, bubbleAnchor->y, 1, 1) : expanded);
+    const int inset = outward(gate::inset);
+    POINT at = bubbleAnchor.value_or(POINT{wa.right - w - inset, wa.bottom - h - inset});
+    return rect(clamp(at.x, wa.left, max(wa.left, wa.right - w)), clamp(at.y, wa.top, max(wa.top, wa.bottom - h)), w,
+                h);
+}
+void Studio::placeBubble() {
+    const auto dest = bubbleRect();
+    SetWindowPos(hwnd, HWND_TOPMOST, dest.left, dest.top, width(dest), height(dest),
+                 SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     fitFrame();
-    send({{"event", "compact"}, {"value", asBubble}});
+    ensureFloating();
+}
+void Studio::ensureFloating() {
+    // Shell and WebView transitions may reset the z-order after the size change.
+    // Correct only a demoted bubble. Leave focus and other floating windows alone.
+    if (compact && !overlay && !closing && IsWindowVisible(hwnd) && !IsIconic(hwnd) &&
+        !(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST))
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_NOSIZE);
+}
+void Studio::rememberBubble() {
+    if (!compact || overlay || IsIconic(hwnd))
+        return;
+    RECT box{};
+    if (!GetWindowRect(hwnd, &box))
+        return;
+    bubbleAnchor = POINT{box.left, box.top};
+    placeBubble();
+    GetWindowRect(hwnd, &box);
+    bubbleAnchor = POINT{box.left, box.top};
+    try {
+        writeFile(data() / L"bubble.json", json{{"x", box.left}, {"y", box.top}}.dump());
+    } catch (const std::exception&) {
+        // A read-only profile can still remember the position for this run.
+    }
+}
+void Studio::loadBubble() {
+    const auto saved = readJson(data() / L"bubble.json");
+    if (saved.contains("x") && saved.contains("y") && saved.at("x").is_number_integer() &&
+        saved.at("y").is_number_integer()) {
+        auto x = saved.at("x").get<int64_t>(), y = saved.at("y").get<int64_t>();
+        if (x >= -1000000 && x <= 1000000 && y >= -1000000 && y <= 1000000)
+            bubbleAnchor = POINT{LONG(x), LONG(y)};
+    }
+}
+void Studio::collapse(bool asBubble, bool dismiss) {
+    if (closing || (overlay && asBubble))
+        return;
+    if (!webReady) {
+        requestBubble = asBubble;
+        return;
+    }
+    if (IsIconic(hwnd))
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    if (fullscreen)
+        fitVideo(false);
+    if (asBubble) {
+        if (!compact) {
+            if (testing)
+                audition.finish();
+            if (keyMode == KeyMode::editing)
+                routeKeys(KeyMode::normal);
+            quitPending = false;
+            const bool reset = dismiss && !isDraft(current) && !waitingAck && !confirming;
+            if (reset)
+                current.clear();
+            GetWindowRect(hwnd, &expanded);
+            compact = true;
+            send({{"event", "compact"}, {"value", true}, {"reset", reset}});
+            // After capture the hidden window must be shown by SetWindowPos,
+            // so the compositor sees a real show transition.
+            SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP | (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_VISIBLE));
+        }
+        placeBubble();
+        if (controller)
+            controller->put_IsVisible(TRUE);
+    } else if (compact) {
+        compact = false;
+        SetWindowRgn(hwnd, nullptr, FALSE);
+        SetWindowLongPtrW(hwnd, GWL_STYLE, frameStyle | (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_VISIBLE));
+        SetWindowPos(hwnd, HWND_NOTOPMOST, expanded.left, expanded.top, width(expanded), height(expanded),
+                     SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOACTIVATE);
+        fitFrame();
+        send({{"event", "compact"}, {"value", false}});
+    }
 }
 std::unique_ptr<Overlay> Studio::makeOverlay() {
     // Re-registering the same private font after each picker closed caused
@@ -157,18 +210,11 @@ void Studio::history(const string& changed) {
         return;
     if (changed.empty())
         cleanExpired();
-    vector<fs::path> records;
-    for (auto& entry : fs::directory_iterator(clips()))
-        if (isClip(entry.path()))
-            records.push_back(entry.path());
-    std::sort(records.rbegin(), records.rend());
-    json list = json::array();
-    for (auto& file : records) {
-        if (list.size() >= 30)
-            break;
-        list.push_back(clipInfo(file));
-    }
-    send({{"event", "history"}, {"items", list}, {"changed", changed}, {"days", retentionDays()}});
+    auto snapshot = desktopHistory();
+    snapshot["event"] = "history";
+    snapshot["changed"] = changed;
+    snapshot["days"] = retentionDays();
+    send(snapshot);
 }
 void Studio::completeCopy() {
     // A clipboard capture never authorizes sending media to a panel. Finish the
@@ -190,15 +236,7 @@ void Studio::completeCopy() {
     current.clear();
     send({{"event", "copied"}});
     routeKeys(KeyMode::normal);
-    // Keep the original application ready for Ctrl+V. Restore only a bubble
-    // that was already visible. A tray shortcut stays in the tray.
-    if (!compact && trayActive)
-        hideToTray();
-    if (!tucked) {
-        if (controller)
-            controller->put_IsVisible(TRUE);
-        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-    }
+    collapse(true);
 }
 void Studio::endCapture() {
     overlay.reset();
@@ -220,13 +258,12 @@ void Studio::endCapture() {
             return;
         }
     }
-    if (tucked && !recorded && !reopening && (!result || result->error.empty())) {
-        // Esc after a global shortcut should return to the notification area.
+    if (!recorded && !reopening && (!result || result->error.empty())) {
         routeKeys(KeyMode::normal);
         result.reset();
+        collapse(true);
         return;
     }
-    tucked = false;
     if (recorded || (result && !result->error.empty()))
         collapse(false);
     routeKeys(KeyMode::normal);
@@ -277,8 +314,21 @@ void Studio::receive(const json& j) {
             fitVideo(value);
         return;
     }
-    if (waitingAck && action != "copy" && action != "minimize" && action != "drag" && action != "close" &&
-        action != "reveal")
+    if (action == "close" || action == "minimize") {
+        collapse(true, action == "close");
+        return;
+    }
+    if (action == "compact") {
+        revealLauncher(j.value("value", true));
+        return;
+    }
+    if (action == "quitDecision") {
+        if (std::exchange(quitPending, false) && j.value("confirmed", false) && !isDraft(current) && !waitingAck &&
+            !confirming)
+            quitFromTray();
+        return;
+    }
+    if (waitingAck && action != "copy" && action != "drag" && action != "reveal")
         return;
     if (action == "ready") {
         webReady = true;
@@ -300,12 +350,8 @@ void Studio::receive(const json& j) {
         initial = false;
         if (std::exchange(requestBubble, false))
             revealLauncher(true);
-    } else if (action == "close") {
-        checkClose();
     } else if (action == "confirming") {
         confirming = j.value("value", false);
-    } else if (action == "minimize") {
-        hideToTray();
     } else if (action == "listenKeys") {
         routeKeys(j.value("value", false) ? KeyMode::editing : KeyMode::normal);
     } else if (action == "updateKey") {
@@ -349,14 +395,35 @@ void Studio::receive(const json& j) {
         ShellExecuteW(nullptr, L"open", L"ms-settings:privacy-microphone", nullptr, nullptr, SW_SHOW);
     } else if (action == "refresh") {
         send({{"event", "devices"}, {"devices", devices()}});
-    } else if (action == "compact") {
-        collapse(j.value("value", true));
     } else if (action == "drag") {
         ReleaseCapture();
         PostMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, GetMessagePos());
     } else if (action == "history") {
         history(j.value("refresh", false) ? "*" : "");
+    } else if (action == "historyClean") {
+        if (!std::exchange(confirming, false) || compact || isDraft(current))
+            return;
+        json result;
+        try {
+            result = cleanUnpinned(j.at("token").get<string>());
+        } catch (const std::exception& e) {
+            history("*");
+            send({{"event", "toast"}, {"text", e.what()}});
+            return;
+        }
+        if (!current.empty() && !isClip(current))
+            current.clear();
+        history("*");
+        auto failed = result.at("failed").size();
+        string message = "已清理 " + std::to_string(result.at("deleted").get<size_t>()) + " 项";
+        if (failed)
+            message += "，" + std::to_string(failed) + " 项未能删除，可重试";
+        send({{"event", "toast"}, {"text", message}});
     } else if (action == "historyPin" || action == "historyDelete") {
+        // The dialog has already closed when it commits. Its asynchronous
+        // close event can be delayed while the WebView is being resized.
+        if (action == "historyDelete")
+            confirming = false;
         if (isDraft(current))
             throw std::runtime_error("请先处理当前草稿");
         auto name = j.at("name").get<string>();
@@ -562,8 +629,8 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
         trayAction(wp, lp);
         return 0;
     case WM_SYSCOMMAND:
-        if ((wp & 0xfff0) == SC_MINIMIZE) {
-            hideToTray();
+        if ((wp & 0xfff0) == SC_MINIMIZE || (wp & 0xfff0) == SC_CLOSE) {
+            collapse(true, (wp & 0xfff0) == SC_CLOSE);
             return 0;
         }
         break;
@@ -581,8 +648,6 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (!webReady)
             return InstanceGate::launching;
-        if (tucked)
-            return InstanceGate::tray;
         if (testing || confirming || waitingAck || isDraft(current) || keyMode == KeyMode::editing)
             return InstanceGate::protectedView;
         return compact ? InstanceGate::bubble : InstanceGate::window;
@@ -675,9 +740,23 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
                 send({{"event", "shortcut"}, {"video", wp == hotStart + 1}});
         }
         return 0;
+    case WM_EXITSIZEMOVE:
+        rememberBubble();
+        break;
+    case WM_DISPLAYCHANGE:
+    case WM_SETTINGCHANGE:
+        if (compact && !overlay && !closing && !IsIconic(hwnd))
+            placeBubble();
+        break;
     case WM_SIZE:
-        if (wp != SIZE_MINIMIZED)
+        if (wp == SIZE_MINIMIZED)
+            PostMessageW(hwnd, restoreBubble, 0, 0);
+        else
             fitFrame();
+        return 0;
+    case restoreBubble:
+        if (IsIconic(hwnd))
+            collapse(true);
         return 0;
     case WM_GETMINMAXINFO:
         if (!compact && !fullscreen) {
@@ -693,6 +772,8 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
             syncTicket();
         if (wp == 4 && !overlay && !waitingAck)
             cleanExpired();
+        if (wp == 5)
+            ensureFloating();
         if (wp == 5 && !closing && !overlay && InstanceGate::dismissLegacy()) {
             activate("");
             if (IsIconic(hwnd))
@@ -717,7 +798,7 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
         endCapture();
         return 0;
     case WM_CLOSE:
-        checkClose();
+        collapse(true, true);
         return 0;
     case exitNow:
         if (overlay) {
@@ -745,29 +826,26 @@ void Studio::revealLauncher(bool asBubble) {
         requestBubble = asBubble;
         return;
     }
-    const bool fromTray = std::exchange(tucked, false);
+    if (asBubble) {
+        collapse(true);
+        return;
+    }
     if (fullscreen)
         fitVideo(false);
     if (IsIconic(hwnd))
         ShowWindow(hwnd, SW_RESTORE);
-    if (compact != asBubble && (!asBubble || (!testing && !confirming && keyMode != KeyMode::editing)))
-        collapse(asBubble);
+    collapse(false);
     if (!(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE)) {
-        // The old position can belong to a disconnected display, and a bubble
-        // can be dragged so far that the grip is no longer reachable.
+        // The expanded panel may belong to a disconnected display.
         RECT box{};
         GetWindowRect(hwnd, &box);
         POINT mouse{};
         GetCursorPos(&mouse);
         auto area = workArea(rect(mouse.x, mouse.y, 1, 1));
         int w = min(width(box), width(area)), h = min(height(box), height(area));
-        if (box.left < area.left || box.right > area.right || box.top < area.top || box.bottom > area.bottom ||
-            (compact && !fromTray)) {
-            auto inset = MulDiv(gate::inset, GetDpiForWindow(hwnd), 96);
-            int x = compact ? max<LONG>(area.left, area.right - w - inset) : area.left + (width(area) - w) / 2;
-            int y =
-                compact ? clamp<int>(mouse.y - h / 2, area.top, area.bottom - h) : area.top + (height(area) - h) / 2;
-            SetWindowPos(hwnd, compact ? HWND_TOPMOST : HWND_NOTOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        if (box.left < area.left || box.right > area.right || box.top < area.top || box.bottom > area.bottom) {
+            SetWindowPos(hwnd, HWND_NOTOPMOST, area.left + (width(area) - w) / 2, area.top + (height(area) - h) / 2,
+                         w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
         if (!IsWindowVisible(hwnd))
             ShowWindow(hwnd, SW_SHOW);
@@ -840,6 +918,7 @@ int Studio::run(string id, bool asBubble) {
     InstanceGate gate;
     if (!gate.enter(id, InstanceGate::version(), asBubble))
         return 0;
+    loadBubble();
     config = Settings::parse(readJson(data() / L"settings.json"));
     if (!id.empty() && !activate(id))
         return 0;
@@ -926,18 +1005,16 @@ void Studio::fitFrame() {
         controller->put_Bounds(r);
     }
 }
-void Studio::checkClose() {
-    if (fullscreen)
-        fitVideo(false);
-    if (overlay) {
-        if (!overlay->parked())
-            overlay->requestClose();
+void Studio::quitFromTray() {
+    if (closing || overlay || waitingAck || confirming)
         return;
-    }
-    if (isDraft(current) && webReady) {
+    if (isDraft(current)) {
+        revealLauncher(false);
+        quitPending = true;
         send({{"event", "closing"}});
         return;
     }
+    closing = true;
     PostMessageW(hwnd, exitNow, 0, 0);
 }
 void Studio::releaseKeys() {

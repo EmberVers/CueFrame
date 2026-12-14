@@ -9,10 +9,13 @@
   let historyBusy=false, fromHistory=false, historyScroll=0;
   let samples=null, inputs=[], pendingTicket=null, pollTimer=0, retryPayload=null, busy=false;
   const view=CueView,notice=view.setup(),svg=view.glyph;
-  const size = bytes => bytes<1048576 ? Math.ceil(bytes/1024)+' KB' : (bytes/1048576).toFixed(1)+' MB';
+  const thumbs=view.thumbnails();
+  const size = bytes => bytes>=1073741824?(bytes/1073741824).toFixed(1)+' GB':
+    bytes<1048576?Math.ceil(bytes/1024)+' KB':(bytes/1048576).toFixed(1)+' MB';
+  let historyLimit=30;
   const meter = peak => Math.min(1, Math.max(0, (20*Math.log10(Math.max(.00001,peak))+60)/60));
   const time = sec => Math.floor(sec/60)+':'+String(Math.floor(sec%60)).padStart(2,'0');
-  function toast(text,tone='info'){notice.show(text,tone)}
+  function toast(text,tone='info'){if(!document.body.classList.contains('mini'))notice.show(text,tone)}
   function warn(text){
     $('notice').textContent=text||'';$('notice').hidden=!text;
     if(text)window.scrollTo(0,0);
@@ -159,13 +162,13 @@
       linked&&!inserted?'发送后分析素材可能上传文件':(clip.video?'复制视频文件':'复制图片和文件')).disabled=waiting;
     if(waiting)pendingAck();
   }
-  function leave(next){
-    if(waiting||document.querySelector('dialog[open]'))return;
+  function leave(next,cancelled){
+    if(waiting||document.querySelector('dialog[open]')){cancelled?.();return}
     if(page!=='preview'||!clip?.draft){next();return}
     silence();afterChoice=next;
     view.ask({id:'decision',title:'保留这份素材？',detail:clip.video?'录屏讲解 · MP4':'截图标注 · PNG',
       actions:[{id:'discard',label:'丢弃'},{id:'cancel',label:'返回',cancel:true},{id:'keep',label:'保存',variant:'primary'}],
-      done:action=>saveClip(action),closed:value=>{if(!value)afterChoice=null}});
+      done:action=>saveClip(action),closed:value=>{if(!value){afterChoice=null;cancelled?.()}}});
   }
   function releasePlayer(){
     if(document.body.classList.contains('watching'))post('fullscreen',{value:false});
@@ -183,13 +186,13 @@
     if(next)next();
   }
   function show(name){
+    if(page==='history'&&name!=='history')thumbs.stop();
     endEdit();
     silence();page=name;warn('');
     all('#studio>section').forEach(s=>s.hidden=s.id!==name);
     $('backBtn').hidden=name==='home'||name==='pending';
     document.querySelector('#titlebar .logo').toggleAttribute('hidden',!$('backBtn').hidden);
     document.querySelector('h1').textContent=({prefs:'设置',history:'历史',preview:'预览'})[name]||'CueFrame';
-    $('compactBtn').hidden=name!=='home';
     $('settingsBtn').hidden=name==='prefs'||name==='pending';
     $('historyBtn').hidden=name==='history'||name==='pending'||(name==='preview'&&fromHistory);
     $('session').hidden=!linked||name==='pending';
@@ -226,14 +229,14 @@
     runningTest=false;samples=null;post('cancelTest');
     if(player){player.pause();player=null}
     $('comparison').hidden=true;$('testing').hidden=true;
-    $('compactBtn').disabled=false;view.textButton('checkMic','试听','play');$('testTime').textContent='';
+    view.textButton('checkMic','试听','play');$('testTime').textContent='';
     $('checkMic').disabled=!settings.mic;
     $('inputMeter').value=0;$('outputMeter').value=0;
   }
   function renderSample(j){
     runningTest=false;samples=j;
     $('testing').hidden=false;$('comparison').hidden=false;
-    $('compactBtn').disabled=false;view.textButton('checkMic','重录','reset').disabled=false;$('testTime').textContent='';
+    view.textButton('checkMic','重录','reset').disabled=false;$('testTime').textContent='';
     $('inputMeter').value=meter(j.max);$('outputMeter').value=meter(j.peak);
     $('diagnosis').textContent=j.heard?j.duration.toFixed(1)+' 秒':'未检测到人声';
     $('applyGain').hidden=!j.heard||j.suggest===settings.gain;view.textButton('applyGain','使用 +'+j.suggest+' dB','','quiet');
@@ -250,13 +253,16 @@
       preferences('audioTab');warn('请连接麦克风并刷新');return;
     }
     silence();warn('');samples=null;runningTest=true;$('testing').hidden=false;$('comparison').hidden=true;
-    $('compactBtn').disabled=true;view.textButton('checkMic','结束','pause','primary');$('testTime').textContent='0.0s';post('test',{settings});
+    view.textButton('checkMic','结束','pause','primary');$('testTime').textContent='0.0s';post('test',{settings});
   }
   function start(video){
+    const mini=document.body.classList.contains('mini');
+    if(mini&&(waiting||clip?.draft||runningTest)){post('compact',{value:false});return}
     silence();warn('');if(samples)clearTest();
     if(embedded)return launch(video?'video':'shot');
     if(!native)return warn('请从 Codex 的 CueFrame 面板或 CueFrame.exe 启动，浏览器预览无法采集桌面。');
     if(video&&settings.mic&&(!inputs.length||(settings.device&&!inputs.some(d=>d.id===settings.device)))){
+      if(mini)post('compact',{value:false});
       preferences('audioTab');warn('请连接麦克风并刷新');return;
     }
     post('capture',{video,settings});
@@ -301,6 +307,7 @@
   function editHistory(item,action,value){
     if(historyBusy||page!=='history')return;
     historyBusy=true;warn('');
+    if(action==='historyDelete')thumbs.stop();
     const request={name:item.name,revision:item.revision};
     if(action==='historyPin')request.value=value;
     post(action,request);
@@ -313,14 +320,31 @@
       actions:[{id:'cancel',label:'取消',cancel:true},{id:'delete',label:'永久删除',icon:'remove'}],
       done:()=>editHistory(item,'historyDelete'),closed:()=>post('confirming',{value:false})});
   }
-  function history(items,changed){
+  function askCleanup(plan){
+    if(!plan?.token||historyBusy||page!=='history'||document.querySelector('dialog[open]'))return;
+    post('confirming',{value:true});
+    view.ask({id:'cleanupDialog',origin:$('clearHistory'),title:'清理未固定素材？',
+      detail:'将永久删除 '+plan.count+' 项，共 '+size(plan.bytes)+'。'+(plan.protected?'保留 '+plan.protected+' 项已固定素材。':''),
+      actions:[{id:'cancel',label:'取消',cancel:true},{id:'clean',label:'永久删除',icon:'remove'}],
+      done:()=>{
+        historyBusy=true;warn('');thumbs.stop();
+        post('historyClean',{token:plan.token});
+      },closed:()=>post('confirming',{value:false})});
+  }
+  function history(items,changed,cleanup){
     historyBusy=false;
     if(changed&&page!=='history')return;
     const root=$('recent'),active=document.activeElement;
     const focus=active?.matches(':focus-visible')&&root.contains(active);
     const row=active?.closest('.history-entry'),i=[...root.children].indexOf(row);
     const top=changed?window.scrollY:historyScroll;
+    if(!changed&&!historyScroll)historyLimit=30;
     if(!changed)show('history');
+    thumbs.reset(items);
+    $('clearHistory').disabled=!cleanup?.count||!cleanup.token;
+    $('clearHistory').onclick=()=>askCleanup(cleanup);
+    $('moreHistory').hidden=true;
+    $('moreHistory').onclick=null;
     historyScroll=0;fromHistory=false;clip=null;
     root.querySelectorAll('button').forEach(b=>b.destroy?.());
     root.replaceChildren();
@@ -330,10 +354,12 @@
       if(focus)$('backBtn').focus({preventScroll:true});
       return;
     }
-    for(const item of items){
+    function appendRow(item){
       const row=document.createElement('div');row.className='history-entry';row.dataset.name=item.name;
       const open=document.createElement('button');open.className='history-open';
-      open.innerHTML=svg(item.video?'cf-record':'image')+'<div><span></span><small></small></div>'+svg('next');
+      open.innerHTML='<i class="history-thumb" aria-hidden="true">'+svg(item.video?'cf-record':'image')+'</i>'+
+        '<div><span></span><small></small></div>'+svg('next');
+      thumbs.watch(open.querySelector('.history-thumb'),item);
       open.querySelector('span').textContent=historyTitle(item);
       open.querySelector('small').textContent=(item.video?'MP4':'PNG')+' · '+size(item.bytes)+' · '+expiry(item);
       open.onclick=()=>{
@@ -350,6 +376,16 @@
       tools.append(pin,remove);
       row.append(open,tools);root.append(row);
     }
+    function appendBatch(){
+      for(const item of items.slice(root.children.length,historyLimit))appendRow(item);
+      $('moreHistory').hidden=root.children.length>=items.length;
+    }
+    $('moreHistory').onclick=()=>{
+      const index=root.children.length;
+      historyLimit+=30;appendBatch();
+      root.children[index]?.querySelector('.history-open').focus({preventScroll:true});
+    };
+    appendBatch();
     window.scrollTo(0,top);
     if(focus&&i>=0){
       const next=root.children[Math.min(i,items.length-1)];
@@ -375,7 +411,8 @@
         break;
       case 'devices':renderDevices(j.devices);break;
       case 'error':
-        if(historyBusy){historyBusy=false;toast(j.error);break}
+        if(document.body.classList.contains('mini'))post('compact',{value:false});
+        if(historyBusy){historyBusy=false;toast(j.error);if(page==='history')post('history',{refresh:true});break}
         silence();afterChoice=null;
         if(page==='preview'&&clip?.draft)preview(clip);
         if(page==='prefs'&&!$('audioTab').hidden)$('permission').hidden=false;
@@ -410,7 +447,7 @@
           done:action=>choice(action==='discard'),closed:value=>{if(!value)choice(false)}});
         break;
       }
-      case 'closing':leave(()=>post('close'));break;
+      case 'closing':leave(()=>post('quitDecision',{confirmed:true}),()=>post('quitDecision',{confirmed:false}));break;
       case 'copied':
         clip=null;fromHistory=false;afterChoice=null;waiting=false;inserted=false;linked='';
         show('home');break;
@@ -429,10 +466,21 @@
         if(j.timeout)warn('未收到回执，请检查原对话，必要时复制。');
         else toast('已断开对话，仍可本地保存');break;
       case 'toast':toast(j.text);break;
-      case 'history':days=j.days||days;history(j.items,j.changed);break;
+      case 'history':days=j.days||days;history(j.items,j.changed,j.cleanup);break;
       case 'preview':preview(j);break;
-      case 'tucked':if(!runningTest)silence();break;
-      case 'compact':document.body.classList.toggle('mini',j.value);$('bubble').hidden=!j.value;break;
+      case 'compact':
+        if(j.value){
+          endEdit();
+          notice.hide();
+          all('[popover]:popover-open').forEach(p=>p.hidePopover());
+          document.querySelector('dialog[open]')?.close('');
+          document.activeElement?.blur?.();
+          if(!runningTest)silence();
+          if(j.reset&&!clip?.draft&&!waiting){
+            clip=null;fromHistory=false;historyScroll=0;show('home');
+          }
+        }
+        document.body.classList.toggle('mini',j.value);$('bubble').hidden=!j.value;break;
       case 'waiting':waiting=true;pendingAck();break;
       case 'ack':
         if(j.name!==clip?.name)return;
@@ -458,15 +506,14 @@
   $('checkMic').onclick=testMic;
   $('dismissTest').onclick=clearTest;
   $('historyBtn').onclick=()=>leave(()=>native?post('history'):launch('history'));
-  $('exitBtn').onclick=()=>leave(()=>post('close'));
+  $('exitBtn').onclick=()=>post('close');
   $('minBtn').onclick=()=>post('minimize');
   document.querySelector('header').onpointerdown=e=>{
     if(e.button===0&&!e.target.closest('button'))post('drag');
   };
   $('refresh').onclick=()=>post('refresh');
-  $('compactBtn').onclick=()=>{if(!runningTest)post('compact',{value:true})};
   $('expandBtn').onclick=()=>post('compact',{value:false});
-  $('drag').onpointerdown=()=>post('drag');
+  $('drag').onpointerdown=e=>{if(e.button===0)post('drag')};
   $('permission').onclick=()=>post('micsettings');
   function listen(isRaw){
     if(!samples)return;

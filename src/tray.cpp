@@ -1,6 +1,5 @@
 #include "studio.h"
 #include "instance.h"
-#include "storage.h"
 namespace cf {
 namespace {
 NOTIFYICONDATAW iconData(HWND window) {
@@ -42,24 +41,32 @@ void Studio::removeTray() {
     trayActive = trayV4 = false;
     taskbarCreated = 0;
 }
-void Studio::hideToTray() {
-    if (overlay || closing || !webReady || tucked)
-        return;
-    if (!trayActive)
-        installTray();
-    if (!trayActive) {
-        error("通知区域暂不可用，请稍后再试");
-        return;
+HMENU Studio::trayMenu() const {
+    HMENU menu = CreatePopupMenu();
+    if (menu) {
+        AppendMenuW(menu, MF_STRING, UINT(TrayChoice::toggle), compact ? L"打开 CueFrame" : L"收起为气泡");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING | ((confirming || waitingAck) ? MF_GRAYED : 0), UINT(TrayChoice::quit),
+                    L"退出 CueFrame");
     }
-    if (fullscreen)
-        fitVideo(false);
-    if (testing)
-        audition.finish();
-    send({{"event", "tucked"}});
-    tucked = true;
-    ShowWindow(hwnd, SW_HIDE);
-    if (controller)
-        controller->put_IsVisible(FALSE);
+    return menu;
+}
+void Studio::trayChoice(TrayChoice choice) {
+    if (closing || overlay || !IsWindow(hwnd))
+        return;
+    switch (choice) {
+    case TrayChoice::toggle:
+        revealLauncher(!compact);
+        break;
+    case TrayChoice::quit:
+        quitFromTray();
+        break;
+    default: {
+        auto n = iconData(hwnd);
+        Shell_NotifyIconW(NIM_SETFOCUS, &n);
+        break;
+    }
+    }
 }
 void Studio::trayAction(WPARAM wp, LPARAM lp) {
     if (!trayActive || closing)
@@ -69,28 +76,19 @@ void Studio::trayAction(WPARAM wp, LPARAM lp) {
     if (id != InstanceGate::trayId)
         return;
     if (event == NIN_SELECT || event == NIN_KEYSELECT || (!trayV4 && event == WM_LBUTTONUP)) {
-        activate("", compact);
+        activate("");
         return;
     }
     if (event != UINT(trayV4 ? WM_CONTEXTMENU : WM_RBUTTONUP))
         return;
     // A system popup during a recording would appear in the output.
     if (overlay) {
-        activate("", compact);
+        activate("");
         return;
     }
-    enum : UINT { showWindow = 1, showBubble, hide, quit };
-    HMENU menu = CreatePopupMenu();
+    HMENU menu = trayMenu();
     if (!menu)
         return;
-    if (compact || tucked)
-        AppendMenuW(menu, MF_STRING, showWindow, L"打开 CueFrame");
-    if ((!compact || tucked) && canSwitch())
-        AppendMenuW(menu, MF_STRING, showBubble, L"显示气泡");
-    if (!tucked)
-        AppendMenuW(menu, MF_STRING, hide, L"收起到托盘");
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING | ((confirming || waitingAck) ? MF_GRAYED : 0), quit, L"退出 CueFrame");
     POINT at{};
     GetCursorPos(&at);
     SetForegroundWindow(hwnd);
@@ -99,28 +97,6 @@ void Studio::trayAction(WPARAM wp, LPARAM lp) {
                          at.x, at.y, hwnd, nullptr);
     DestroyMenu(menu);
     PostMessageW(hwnd, WM_NULL, 0, 0);
-    if (closing || overlay || !IsWindow(hwnd))
-        return;
-    switch (choice) {
-    case showWindow:
-        activate("");
-        break;
-    case showBubble:
-        activate("", true);
-        break;
-    case hide:
-        hideToTray();
-        break;
-    case quit:
-        if (tucked && isDraft(current))
-            revealLauncher(false);
-        checkClose();
-        break;
-    default: {
-        auto n = iconData(hwnd);
-        Shell_NotifyIconW(NIM_SETFOCUS, &n);
-        break;
-    }
-    }
+    trayChoice(static_cast<TrayChoice>(choice));
 }
 } // namespace cf

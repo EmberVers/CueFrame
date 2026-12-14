@@ -85,8 +85,9 @@ struct ClipboardProbe {
         Studio host;
         host.clipboard = MediaClipboard{open, empty, set, close};
         doc["sink"] = "Windows Shell IDataObject; system clipboard untouched";
-        host.hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"Clipboard fixture", WS_POPUP, 0,
-                                    0, 420, 460, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        host.hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"Clipboard fixture", WS_POPUP,
+                                    desktop().left - 2500, desktop().top - 2500, 420, 460, nullptr, nullptr,
+                                    GetModuleHandleW(nullptr), nullptr);
         require(host.hwnd != nullptr, "no clipboard host");
         host.webReady = host.trayActive = true;
         auto id = host.ticket = token();
@@ -100,8 +101,11 @@ struct ClipboardProbe {
         const auto photo = clips() / shot.filename();
         host.result = Result{shot};
         host.endCapture();
-        require(!IsWindowVisible(host.hwnd) && host.tucked && !host.result && host.current.empty() &&
-                    !host.confirming && host.canSwitch() && host.keyMode == Studio::KeyMode::normal,
+        require(host.compact && IsWindowVisible(host.hwnd) && !IsIconic(host.hwnd) &&
+                    GetForegroundWindow() != host.hwnd &&
+                    (GetWindowLongPtrW(host.hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) && !host.result &&
+                    host.current.empty() && !host.confirming && host.canSwitch() &&
+                    host.keyMode == Studio::KeyMode::normal,
                 "auto-copy opened review or blocked hotkeys");
         require(host.ticket.empty() && readJson(receipt(id)) == json{{"state", "closed"}} && !host.waitingAck,
                 "quick capture shared data with a panel");
@@ -109,7 +113,7 @@ struct ClipboardProbe {
                     abs(lookup(photo).expires - unixSeconds() - 3 * 86400LL) < 5,
                 "retention policy not applied");
         verify(photo, pixels, true);
-        doc["png"] = "raw PNG, bitmap, shell file, no text, tray and ticket closed";
+        doc["png"] = "raw PNG, bitmap, shell file, no text, visible bubble and closed ticket";
 
         busy = true;
         attempts = 0;
@@ -120,7 +124,8 @@ struct ClipboardProbe {
         host.endCapture();
         busy = false;
         require(attempts > 1, "clipboard should retry short locks");
-        require(isClip(video) && host.current == video && !isDraft(host.current) && IsWindowVisible(host.hwnd),
+        require(isClip(video) && host.current == video && !isDraft(host.current) && !host.compact &&
+                    IsWindowVisible(host.hwnd),
                 "busy clipboard lost the recording or left an unsaved prompt");
         verify(photo, pixels, true);
         auto prior = lookup(video).revision;
@@ -132,16 +137,15 @@ struct ClipboardProbe {
         host.receive({{"action", "copy"}, {"name", utf8(photo.filename().native())}});
         verify(photo, pixels, true);
 
+        host.collapse(true);
         ShowWindow(host.hwnd, SW_HIDE);
-        host.tucked = false;
-        host.compact = true;
         auto capture = clipName(true);
         fs::copy_file(movie, capture);
         const auto saved = clips() / capture.filename();
         host.result = Result{capture};
         host.endCapture();
-        require(host.compact && IsWindowVisible(host.hwnd) && !host.tucked && host.current.empty() && !host.result &&
-                    host.canSwitch(),
+        require(host.compact && IsWindowVisible(host.hwnd) && !IsIconic(host.hwnd) &&
+                    GetForegroundWindow() != host.hwnd && host.current.empty() && !host.result && host.canSwitch(),
                 "did not restore bubble after stop");
         host.routeKeys(Studio::KeyMode::offline);
         DestroyWindow(host.hwnd);

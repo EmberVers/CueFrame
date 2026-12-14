@@ -166,29 +166,10 @@ string digest(const string& text) {
     }
     return out;
 }
-json changeHistory(const json& args) {
+// Desktop and CLI share the same snapshot and deletion checks. Only an
+// external request needs to coordinate with the window via IPC.
+json removeItems(vector<Item> candidates, const json& args, bool external) {
     const auto op = args.at("action").get<string>();
-    if (op == "pin" || op == "unpin") {
-        fields(args, {"action", "name"});
-        auto c = item(clips() / wide(args.at("name").get<string>()));
-        bool pin = op == "pin";
-        if (pin != c.pinned())
-            editSaved(c.path, c.meta.revision, pin ? SavedAction::pin : SavedAction::unpin);
-        auto after = lookup(c.path);
-        return {{"name", c.name},
-                {"pinned", after.life != Life::expiring},
-                {"expires", after.expires},
-                {"desktop", InstanceGate::notify(InstanceGate::historyChanged)}};
-    }
-    expect(op == "clean" || op == "delete", "未知历史操作");
-    vector<Item> candidates;
-    if (op == "delete") {
-        fields(args, {"action", "name", "includePinned", "apply"});
-        candidates.push_back(item(clips() / wide(args.at("name").get<string>())));
-    } else {
-        fields(args, {"action", "expiredOnly", "includePinned", "apply"});
-        candidates = savedItems();
-    }
     bool expired = args.value("expiredOnly", false), includePinned = args.value("includePinned", false);
     expect(!expired || !includePinned, "仅清理过期项不能同时包含固定项");
     auto when = unixSeconds();
@@ -223,7 +204,8 @@ json changeHistory(const json& args) {
         return result;
     }
     expect(!plan.empty() && args.at("apply") == token, "清理范围有变动，请重新预览");
-    expect(InstanceGate::notify(InstanceGate::checkHistory) != "busy", "正在确认素材，请稍后再试");
+    if (external)
+        expect(InstanceGate::notify(InstanceGate::checkHistory) != "busy", "正在确认素材，请稍后再试");
     json failed = json::array();
     for (auto& c : plan) {
         try {
@@ -234,10 +216,64 @@ json changeHistory(const json& args) {
     }
     result["deleted"] = plan.size() - failed.size();
     result["failed"] = failed;
-    result["desktop"] = InstanceGate::notify(InstanceGate::historyChanged);
+    if (external)
+        result["desktop"] = InstanceGate::notify(InstanceGate::historyChanged);
     return result;
 }
+json changeHistory(const json& args) {
+    const auto op = args.at("action").get<string>();
+    if (op == "pin" || op == "unpin") {
+        fields(args, {"action", "name"});
+        auto c = item(clips() / wide(args.at("name").get<string>()));
+        bool pin = op == "pin";
+        if (pin != c.pinned())
+            editSaved(c.path, c.meta.revision, pin ? SavedAction::pin : SavedAction::unpin);
+        auto after = lookup(c.path);
+        return {{"name", c.name},
+                {"pinned", after.life != Life::expiring},
+                {"expires", after.expires},
+                {"desktop", InstanceGate::notify(InstanceGate::historyChanged)}};
+    }
+    expect(op == "clean" || op == "delete", "未知历史操作");
+    vector<Item> candidates;
+    if (op == "delete") {
+        fields(args, {"action", "name", "includePinned", "apply"});
+        candidates.push_back(item(clips() / wide(args.at("name").get<string>())));
+    } else {
+        fields(args, {"action", "expiredOnly", "includePinned", "apply"});
+        candidates = savedItems();
+    }
+    return removeItems(std::move(candidates), args, true);
+}
+json mediaInfo(const Item& item) {
+    const bool draft = item.meta.life == Life::draft;
+    return {
+        {"name", item.name},
+        {"bytes", item.bytes},
+        {"video", item.path.extension() == L".mp4"},
+        {"draft", draft},
+        {"expires", item.meta.expires},
+        {"pinned", !draft && item.pinned()},
+        {"revision", item.meta.revision},
+        {"url", string(draft ? "https://drafts.cueframe.invalid/" : "https://clips.cueframe.invalid/") + item.name}};
+}
 } // namespace
+json clipInfo(const fs::path& path) {
+    return mediaInfo({path, utf8(path.filename().native()), lookup(path), fs::file_size(path)});
+}
+json desktopHistory() {
+    auto records = savedItems();
+    json entries = json::array();
+    for (const auto& record : records)
+        entries.push_back(mediaInfo(record));
+    auto cleanup = removeItems(std::move(records), {{"action", "clean"}}, false);
+    cleanup.erase("sample");
+    return {{"items", std::move(entries)}, {"cleanup", std::move(cleanup)}};
+}
+json cleanUnpinned(const string& previewToken) {
+    // No filenames, scope or includePinned flag come from the WebView.
+    return removeItems(savedItems(), {{"action", "clean"}, {"apply", previewToken}}, false);
+}
 json manage(const string& name, const json& args) {
     if (name == "cueframe_settings") {
         fields(args, {});
@@ -266,8 +302,8 @@ json managementTools() {
               {{"type", "object"}, {"properties", props}, {"required", required}, {"additionalProperties", false}}},
              {"annotations", {{"readOnlyHint", read}, {"destructiveHint", destructive}, {"openWorldHint", false}}}});
     };
-    add("cueframe_settings", "查看 CueFrame 设置", "Read local recording settings, hotkeys and app status. No device IDs.",
-        json::object(), json::array(), true);
+    add("cueframe_settings", "查看 CueFrame 设置",
+        "Read local recording settings, hotkeys and app status. No device IDs.", json::object(), json::array(), true);
     result.back()["_meta"] = {{"ui", {{"visibility", json::array({"app", "model"})}}}};
     add("cueframe_set_hotkey", "更改 CueFrame 快捷键",
         "Set one shortcut by action. Use Ctrl+Alt+J or F1-F24 except F12. "
