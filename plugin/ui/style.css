@@ -134,9 +134,21 @@ body:not(.watching) #restoreVideo{display:none}
 .ticket p{margin:0;max-width:100%;overflow-wrap:anywhere;color:var(--ink-subtle);font:var(--font-caption)}
 .ticket .logo{width:var(--row-height);height:var(--row-height)}
 .pending-actions{padding-top:var(--panel-inset)}
-#bubble [data-act=video]{color:var(--signal)}
+#bubble [data-act=video],#bubbleUpdate{color:var(--signal)}
+#bubbleUpdate.fetching{opacity:1;background:linear-gradient(to top,var(--signal-low) var(--downloaded),transparent var(--downloaded))}
+#settingsBtn.has-update{position:relative}
+#settingsBtn.has-update::after{content:'';position:absolute;right:var(--gate-p);top:var(--gate-p);width:var(--space);
+  height:var(--space);border-radius:50%;background:var(--signal)}
+.update-state{display:flex;align-items:center;justify-content:space-between;gap:var(--gap);padding:var(--panel-inset);
+  border-bottom:var(--rule-width) solid var(--divider)}
+.update-info{display:grid;gap:var(--space);min-width:0;overflow-wrap:anywhere}
+.update-info strong{font:var(--font-title);color:var(--ink-strong)}
+#updateStatus:empty{display:none}
+#updateStatus.fault{color:var(--danger)}
+#updateAction{flex:none}
+#updateTab .setting{grid-template-columns:1fr auto}
 /* Use the full hit target. Spend the remaining space on the floating insets. */
-#bubble{display:grid;place-items:center;height:100dvh;--toolbar-control-height:var(--field-hit);
+#bubble{display:grid;place-items:center;grid-template-columns:max-content;justify-content:center;height:100dvh;--toolbar-control-height:var(--field-hit);
   --toolbar-gap:var(--gate-p);--toolbar-float-inset:var(--gate-p)}
 .grip,#drag{width:var(--panel-inset);height:var(--field-height);cursor:move;touch-action:none;display:grid;place-items:center}
 #drag:before{content:'';display:block;width:var(--gap);height:var(--panel-inset);background:radial-gradient(circle,var(--icon-muted) var(--rule-width),transparent var(--rule-width)) center/var(--space) var(--space)}

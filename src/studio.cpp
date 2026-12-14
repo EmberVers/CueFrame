@@ -72,7 +72,7 @@ void Studio::save() {
 RECT Studio::bubbleRect() const {
     const auto dpi = GetDpiForWindow(hwnd);
     auto outward = [dpi](double v) { return int(std::ceil(v * dpi / 96.0)); };
-    const int w = outward(gate::bubbleWidth);
+    const int w = outward(max(gate::bubbleWidth, update.width));
     const int h = outward(gate::bubbleHeight);
 #ifdef CUEFRAME_CHECKS
     // Non-activating WebView tests stay outside the interactive desktop.
@@ -311,7 +311,34 @@ void Studio::receive(const json& j) {
     }
     if (overlay || closing)
         return;
+    if (action == "bubbleSize") {
+        int w = j.value("width", 0);
+        if (compact && w >= gate::bubbleWidth && w <= int(gate::bubbleWidth + gate::button + gate::gap) &&
+            w != max(gate::bubbleWidth, update.width)) {
+            update.width = w;
+            placeBubble();
+        }
+        return;
+    }
+    if (action == "checkUpdate" || action == "installUpdate") {
+        requestUpdate(action == "installUpdate");
+        return;
+    }
+    if (action == "automaticUpdates") {
+        update.automatic = j.at("value").get<bool>();
+        saveUpdatePolicy();
+        notifyUpdate();
+        if (update.automatic)
+            pollUpdates();
+        return;
+    }
+    if (action == "releaseNotes") {
+        ShellExecuteW(nullptr, L"open", L"https://github.com/EmberVers/CueFrame/releases/latest", nullptr, nullptr,
+                      SW_SHOWNORMAL);
+        return;
+    }
     if (action == "bubbleTip") {
+        KillTimer(hwnd, updateHintTimer);
         bubbleTip.hide();
         if (!compact || !j.contains("label") || !IsWindowVisible(hwnd) || IsIconic(hwnd))
             return;
@@ -364,6 +391,7 @@ void Studio::receive(const json& j) {
               {"mode", initial ? mode : "home"},
               {"keys", shortcuts(bindings)},
               {"days", retentionDays()}});
+        initUpdates();
         routeKeys(KeyMode::normal);
         initial = false;
         if (std::exchange(requestBubble, false))
@@ -505,6 +533,9 @@ void Studio::receive(const json& j) {
     }
 }
 void Studio::shutdown() {
+    updateWorker.request_stop();
+    if (updateProcess)
+        CloseHandle(std::exchange(updateProcess, nullptr));
     bubbleTip.reset();
     audition.stop();
     routeKeys(KeyMode::offline);
@@ -709,6 +740,8 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case InstanceGate::retire:
+        if (wp && (!updateProcess || GetProcessId(updateProcess) != wp || !safeToRestart()))
+            return 0;
         if (closing)
             return 1;
         if (!canSwitch())
@@ -789,14 +822,24 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_TIMER:
+        if (wp == updateTimer) {
+            SetTimer(hwnd, updateTimer, 15 * 60 * 1000, nullptr);
+            pollUpdates();
+        }
+        if (wp == updateHintTimer) {
+            KillTimer(hwnd, updateHintTimer);
+            bubbleTip.hide();
+        }
         if (wp == trayTimer)
             installTray();
         if (wp == 3)
             syncTicket();
         if (wp == 4 && !overlay && !waitingAck)
             cleanExpired();
-        if (wp == 5)
+        if (wp == 5) {
+            checkUpdateProcess();
             ensureFloating();
+        }
         if (wp == 5 && !closing && !overlay && InstanceGate::dismissLegacy()) {
             activate("");
             if (IsIconic(hwnd))
@@ -811,6 +854,11 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
             pending.swap(inbox);
         }
         for (auto& m : pending) {
+            if (m.value("event", "") == "updateTask") {
+                if (!closing)
+                    receiveUpdate(m);
+                continue;
+            }
             if (m.value("event", "") == "audition" || m.value("event", "") == "error")
                 testing = false;
             send(m);
@@ -936,10 +984,10 @@ bool Studio::activate(const string& id, bool asBubble) {
     }
     return true;
 }
-int Studio::run(string id, bool asBubble) {
+int Studio::run(string id, bool asBubble, bool updating) {
     requestBubble = asBubble;
     InstanceGate gate;
-    if (!gate.enter(id, InstanceGate::version(), asBubble))
+    if (!gate.enter(id, InstanceGate::version(), asBubble, updating))
         return 0;
     loadBubble();
     config = Settings::parse(readJson(data() / L"settings.json"));
@@ -980,7 +1028,8 @@ int Studio::run(string id, bool asBubble) {
         SetTimer(hwnd, 3, 1400, nullptr);
     makeDark(hwnd);
     fitFrame();
-    ShowWindow(hwnd, SW_SHOWNORMAL);
+    if (!requestBubble)
+        ShowWindow(hwnd, SW_SHOWNORMAL);
     launchWeb();
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {

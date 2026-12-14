@@ -63,6 +63,13 @@ const CueView = (() => {
     for(const event of ['keydown','pointerdown','wheel','scroll','blur','resize'])
       window.addEventListener(event,hide,true);
   }
+  let updateBubble;
+  function measureBubble(post){
+    if(!document.body.classList.contains('mini'))return;
+    const bar=$('bubble').querySelector('[role=toolbar]');
+    const width=Math.ceil(bar.getBoundingClientRect().width);
+    if(width>0&&Math.abs(width-innerWidth)>.5)post('bubbleSize',{width});
+  }
   function setup(post){
     for(const h of document.querySelectorAll('[data-icon]'))h.insertAdjacentHTML('afterbegin',glyph(h.dataset.icon));
     action('backBtn','返回','back');
@@ -72,8 +79,27 @@ const CueView = (() => {
     const shot=command('截图标注','cf-shot'),video=command('录屏讲解','cf-record');
     shot.dataset.act='shot';video.dataset.act='video';
     const expand=action('expandBtn','展开面板','fit');
-    bubbleHints([video,shot,expand],post);
-    $('bubble').append(Gate.ToolBar({label:'CueFrame 气泡',floating:true,items:[$('drag'),video,shot,null,expand]}));
+    const update=command('更新并重启','download');
+    update.id='bubbleUpdate';
+    update.onclick=()=>{if(!update.disabled)post('installUpdate')};
+    bubbleHints([video,shot,expand,update],post);
+    const items=[$('drag'),video,shot,null,expand];
+    const toolbar=Gate.ToolBar({label:'CueFrame 气泡',floating:true,items});
+    $('bubble').append(toolbar);
+    updateBubble=({available,phase,progress,error})=>{
+      const fetching=phase==='fetching',working=fetching||phase==='checking';
+      const label=fetching?'正在更新 '+progress+'%':phase==='checking'?'正在检查':
+        error?'重试更新 · '+error:'更新到 '+available+' 并重启';
+      update.setAttribute('aria-label',label);
+      update.disabled=working;
+      update.style.setProperty('--downloaded',(fetching?progress:0)+'%');
+      update.classList.toggle('fetching',fetching);
+      if(!!available!==update.isConnected){
+        toolbar.setItems(available?[update,...items]:items);
+        measureBubble(post);
+      }
+    };
+    action('releaseNotes','查看 GitHub 发布说明','external').onclick=()=>post('releaseNotes');
     textButton('checkMic','试听','play');
     textButton('rawPlay','原声','play');
     textButton('processedPlay','处理后','play');
@@ -286,5 +312,6 @@ const CueView = (() => {
       host.replaceChildren();host.hidden=true;viewer.removeAttribute('tabindex');
     };
   }
-  return {setup,place,action,command,textButton,glyph,pinState,contextualTip,versionTip,ask,transport,useLocalFonts,thumbnails};
+  return {setup,place,action,command,textButton,glyph,pinState,contextualTip,versionTip,ask,transport,useLocalFonts,thumbnails,
+    updateBubble:state=>updateBubble(state),measureBubble};
 })();

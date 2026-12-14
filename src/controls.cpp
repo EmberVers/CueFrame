@@ -4,6 +4,7 @@
 #include "keys.h"
 #include "storage.h"
 #include "version.h"
+#include "update.h"
 #include <charconv>
 #include <wincrypt.h>
 namespace cf {
@@ -275,6 +276,10 @@ json cleanUnpinned(const string& previewToken) {
     return removeItems(savedItems(), {{"action", "clean"}, {"apply", previewToken}}, false);
 }
 json manage(const string& name, const json& args) {
+    if (name == "cueframe_check_update") {
+        fields(args, {});
+        return updates::checkLatest();
+    }
     if (name == "cueframe_settings") {
         fields(args, {});
         return status();
@@ -305,6 +310,10 @@ json managementTools() {
     add("cueframe_settings", "查看 CueFrame 设置",
         "Read local recording settings, hotkeys and app status. No device IDs.", json::object(), json::array(), true);
     result.back()["_meta"] = {{"ui", {{"visibility", json::array({"app", "model"})}}}};
+    add("cueframe_check_update", "检查 CueFrame 更新",
+        "Check the latest stable release on EmberVers/CueFrame. Does not install or restart.", json::object(),
+        json::array(), true);
+    result.back()["annotations"]["openWorldHint"] = true;
     add("cueframe_set_hotkey", "更改 CueFrame 快捷键",
         "Set one shortcut by action. Use Ctrl+Alt+J or F1-F24 except F12. "
         "An empty binding explicitly clears it. Never start a capture.",
@@ -342,7 +351,7 @@ json dispatchCLI(const vector<string>& a) {
     if (a.empty() || a[0] == "help" || a[0] == "--help")
         return {{"version", CUEFRAME_VERSION},
                 {"commands",
-                 {"status", "open [window|bubble]", "hotkeys list", "hotkeys set ACTION Ctrl+Alt+J",
+                 {"status", "open [window|bubble]", "update check", "hotkeys list", "hotkeys set ACTION Ctrl+Alt+J",
                   "hotkeys clear ACTION", "settings get", "settings set KEY VALUE",
                   "history list [--limit N] [--offset N]", "history pin NAME", "history unpin NAME",
                   "history delete NAME [--include-pinned] [--apply TOKEN]",
@@ -351,6 +360,8 @@ json dispatchCLI(const vector<string>& a) {
                 {"preferences", preferences}};
     if (a == vector<string>{"open"} || a == vector<string>{"open", "window"} || a == vector<string>{"open", "bubble"})
         return openLauncher(a.back() == "bubble");
+    if (a == vector<string>{"update", "check"})
+        return updates::checkLatest();
     if (a == vector<string>{"status"} || a == vector<string>{"settings", "get"})
         return status();
     if (a == vector<string>{"hotkeys", "list"})

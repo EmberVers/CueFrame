@@ -18,6 +18,14 @@ function Get-VerifiedDependency($Uri, $Path, $Hash) {
 }
 Get-VerifiedDependency 'https://raw.githubusercontent.com/nlohmann/json/v3.12.0/single_include/nlohmann/json.hpp' '.deps/json.hpp' 'AAF127C04CB31C406E5B04A63F1AE89369FCCDE6D8FA7CDDA1ED4F32DFC5DE63'
 Get-VerifiedDependency 'https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.4370.26/microsoft.web.webview2.1.0.4370.26.nupkg' '.deps/webview2.zip' '1C0DACAC84B70109B3FD42F90C53A0BA942ABC3A87590D7A4E0CCD86E4A06CF4'
+Get-VerifiedDependency 'https://github.com/richgel999/miniz/releases/download/3.1.2/miniz-3.1.2.zip' '.deps/miniz-3.1.2.zip' 'F0446D863F9C19926AD9483C523FDC42E42B8D4A6A431D27E09D49C79A140D9A'
+if (!(Test-Path -LiteralPath '.deps/miniz-3.1.2/miniz.c')) {
+  Expand-Archive -LiteralPath .deps/miniz-3.1.2.zip -DestinationPath .deps/miniz-3.1.2 -Force
+}
+if ((Get-Content -LiteralPath '.deps/miniz-3.1.2/LICENSE' -Raw).Replace("`r`n","`n") -cne
+    (Get-Content -LiteralPath 'plugin/assets/miniz-license.txt' -Raw).Replace("`r`n","`n")) {
+  throw 'miniz license does not match the SDK'
+}
 if (!(Test-Path -LiteralPath '.deps/webview2/build/native/include/WebView2.h')) {
   Expand-Archive -LiteralPath .deps/webview2.zip -DestinationPath .deps/webview2 -Force
 }

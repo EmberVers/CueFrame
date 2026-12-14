@@ -105,6 +105,16 @@
         <div class="setting"><div>自动清理</div><div id="daysSlot" class="value"></div></div>
       </div>
     </div>
+    <div id="updateTab" class="pane" hidden>
+      <div class="properties">
+        <h2 class="section-title" data-icon="download">软件更新<div class="spacer"></div><span id="releaseNotes"></span></h2>
+        <div class="update-state">
+          <div class="update-info"><strong id="appVersion">CueFrame</strong><small id="updateStatus" role="status"></small></div>
+          <span id="updateAction"></span>
+        </div>
+        <div class="setting"><label for="autoUpdate">自动检查</label><div class="value channel"><span id="autoUpdate"></span></div></div>
+      </div>
+    </div>
     <div id="keyTab" class="pane" hidden>
       <div class="properties"><h2 class="section-title" data-icon="shortcuts"><span id="keyScope">CueFrame 运行时</span></h2><div id="idleKeys"></div></div>
       <div class="properties"><h2 class="section-title" data-icon="timeline">录制中</h2><div id="activeKeys"></div></div>

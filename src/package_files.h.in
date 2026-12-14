@@ -1,0 +1,5 @@
+#pragma once
+// The release packer and update extractor use the same allowlist.
+namespace cf::updates {
+inline constexpr const char* packageFiles[] = {"@PACKAGE_PATHS@"};
+}

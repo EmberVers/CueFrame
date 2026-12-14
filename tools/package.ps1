@@ -8,14 +8,11 @@ $manifest=Get-Content -LiteralPath plugin/plugin.json -Raw -Encoding UTF8 | Conv
 if ((Get-Item -LiteralPath plugin/bin/CueFrame.exe).VersionInfo.ProductVersion -ne $manifest.version) {
   throw "Plugin manifest and application versions must match."
 }
-$files = @(
-  '.agents/plugins/marketplace.json','plugin/mcp.json','plugin/plugin.json',
-  'plugin/skills/cueframe/SKILL.md','plugin/assets/icon.svg','plugin/assets/json-license.txt',
-  'plugin/assets/webview2-LICENSE.txt','plugin/assets/webview2-NOTICE.txt',
-  'plugin/bin/CueFrame.exe','plugin/ui/Index.html','plugin/ui/style.css','plugin/ui/app.js',
-  'plugin/ui/view.js','plugin/ui/gate.js','plugin/ui/gate.css','plugin/assets/gate-source.json',
-  'Install.cmd','tools/install.ps1','README.md','docs/selection.png'
-)
+$files = @(Get-Content -LiteralPath tools/package-files.txt -Encoding UTF8)
+if (($files.Count -ne ($files | Sort-Object -Unique).Count) -or
+    ($files | Where-Object { $_ -notmatch '^[a-zA-Z0-9./_-]+$' -or $_ -match '(^/|\.\.|/fonts/|\.deps/)' })) {
+  throw "Invalid CueFrame package file list."
+}
 New-Item -ItemType Directory -Path dist -Force | Out-Null
 $target=Join-Path $PWD "dist\CueFrame-$($manifest.version)-win-x64.zip"
 $fileStream=[IO.File]::Open($target,[IO.FileMode]::Create,[IO.FileAccess]::ReadWrite)

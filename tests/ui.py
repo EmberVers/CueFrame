@@ -134,6 +134,73 @@ def native(page):
     page.evaluate("recv({event:'compact',value:false})")
     assert page.locator('#notice').is_visible() and page.locator('#audioTab').is_visible()
     page.close()
+def updates(page):
+    page.set_default_timeout(3000)
+    page.add_init_script("""
+    window.messages=[];
+    window.chrome ||= {};
+    window.chrome.webview={addEventListener:(_,f)=>{window.recv=data=>f({data})},
+      postMessage:j=>{messages.push(j);
+        if(j.action==='ready')recv({event:'init',version:'0.5.0',settings:{},devices:[],mode:'home'})}}
+    """)
+    page.goto(url)
+    def status(phase,version='',percent=0,error=''):
+        page.evaluate("event=>recv(event)",dict(event='update',phase=phase,available=version,
+                                                automatic=True,progress=percent,error=error))
+    status('idle')
+    page.locator('#settingsBtn').click()
+    page.get_by_role('radio',name='更新',exact=True).click()
+    page.get_by_role('button',name='检查更新',exact=True).click()
+    assert page.evaluate("messages.at(-1)")=={'action':'checkUpdate'}
+    status('checking')
+    assert page.locator('#updateAction').is_disabled()
+    status('failed',error='连接 GitHub 失败，请稍后重试')
+    assert 'GitHub' in page.locator('#updateStatus').inner_text()
+    status('current')
+    assert page.locator('#updateStatus').inner_text()=='已是最新版本'
+    page.locator('#autoUpdate').click()
+    assert page.evaluate('messages.at(-1)')==dict(action='automaticUpdates',value=False)
+    for width in (330,350,414):
+        page.set_viewport_size({'width':width,'height':452})
+        status('available','0.5.1')
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    page.screenshot(path=out/'settings-update.png')
+    status('current')
+    page.evaluate("recv({event:'compact',value:true})")
+    page.set_viewport_size({'width':133,'height':37})
+    assert page.locator('#bubble button').count()==3 and not page.locator('#bubbleUpdate').count()
+    status('available','0.5.1')
+    w=page.evaluate("messages.filter(m=>m.action==='bubbleSize').at(-1).width")
+    assert 155<=w<=178,w
+    page.set_viewport_size({'width':w,'height':37})
+    assert page.evaluate("""[...document.querySelectorAll('#bubble button,#drag')].every(el=>{
+        const r=el.getBoundingClientRect()
+        return r.x>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&r.height>=25&&r.width>=15&&
+          el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
+    })""")
+    page.mouse.move(0,0)
+    page.screenshot(path=out/'bubble-update.png')
+    button=page.locator('#bubbleUpdate')
+    assert button.is_enabled() and button.inner_text()=='' and button.get_attribute('aria-label')=='更新到 0.5.1 并重启'
+    button.hover()
+    page.wait_for_timeout(520)
+    assert page.evaluate("messages.at(-1).label")=='更新到 0.5.1 并重启'
+    button.click()
+    assert page.evaluate("messages.at(-1)")==dict(action='installUpdate')
+    assert not page.locator('dialog[open]').count()
+    status('fetching','0.5.1',67)
+    assert button.is_disabled()
+    page.screenshot(path=out/'bubble-downloading.png')
+    status('failed','0.5.1',error='校验失败')
+    assert button.is_enabled() and '重试' in button.get_attribute('aria-label')
+    button.click()
+    assert page.evaluate("messages.filter(m=>m.action==='installUpdate').length")==2
+    status('current')
+    assert page.evaluate("messages.filter(m=>m.action==='bubbleSize').at(-1).width")==133
+    assert page.locator('#bubble button').count()==3
+    assert not page.evaluate("messages.some(m=>['capture','test','historyClean','historyDelete'].includes(m.action))")
+    page.close()
+
 def gate_settings(page):
     page.add_init_script("""
     window.messages=[];window.chrome||={};
@@ -363,6 +430,9 @@ with sync_playwright() as pw:
     p=b.new_page(viewport={'width':414,'height':452})
     p.on('pageerror',lambda exc:errors.append(str(exc)))
     native(p)
+    offer=b.new_page(viewport={'width':414,'height':452})
+    offer.on('pageerror',lambda exc:errors.append(str(exc)))
+    updates(offer)
     fields=b.new_page(viewport={'width':414,'height':452})
     fields.set_default_timeout(3000)
     fields.on('pageerror',lambda exc:errors.append(str(exc)))

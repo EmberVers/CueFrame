@@ -2,13 +2,13 @@
 
 在 Windows 上框选画面，边讲边画。麦克风、系统声音、指针和标注按同一条时间线录进 MP4，也可以只截一张 PNG。截图双击即复制，录屏停止即复制。
 
-[下载 Windows x64 便携包](https://github.com/EmberVers/CueFrame/releases/download/v0.4.0/CueFrame-0.4.0-win-x64.zip) · [查看发布记录](https://github.com/EmberVers/CueFrame/releases) · [反馈问题](https://github.com/EmberVers/CueFrame/issues)
+[下载最新版 · Windows x64](https://github.com/EmberVers/CueFrame/releases/latest) · [查看发布记录](https://github.com/EmberVers/CueFrame/releases) · [反馈问题](https://github.com/EmberVers/CueFrame/issues)
 
 ![框选中间一行，区外变暗，工具条显示音源、帧率、定格和标注工具。示例使用合成画面。](docs/selection.png)
 
 ## 快速开始
 
-1. 下载便携包，解压到准备长期使用的目录。直接运行 `plugin\bin\CueFrame.exe`，保留相邻的界面和资源文件。独立使用无需安装 Codex 或 FFmpeg。
+1. 在最新版发布页下载文件名以 `win-x64.zip` 结尾的便携包，解压到准备长期使用的目录。直接运行 `plugin\bin\CueFrame.exe`，保留相邻的界面和资源文件。独立使用无需安装 Codex 或 FFmpeg。
 2. 点「录屏讲解」或「截图标注」，拖动框选或单击吸附窗口。松手后可以微调范围、选择帧率和音源，再开始录制。
 3. 截图时双击选区内部、按 Enter 或点相机，直接复制 PNG。录屏时双击选区内部、按 Enter 或点圆形录制键开始，点方形停止键或按完成快捷键复制 MP4。切回目标应用按 Ctrl+V 粘贴。
 
@@ -21,6 +21,15 @@
 - 框选或录制时由工具条接替气泡。完成复制或取消框选后，气泡回到原位。
 - 单击右下角通知区域里的 CueFrame 图标可打开面板。要结束程序，先完成当前采集，再右键单击该图标，选择「退出 CueFrame」。
 - 在 Windows 开始菜单搜索「CueFrame」可打开已安装的应用。找不到气泡时可以再打开一次。遇到未完成的标注，按 Esc 可继续。录制中重新打开会把工具条移到鼠标附近，保持录制或暂停状态。
+
+### 在线更新
+
+从 0.5.0 起，发现新版时，气泡左侧会出现下载箭头。悬停可看版本号，点一下就会校验、安装并重启。没有更新时，气泡只保留录屏、截图和展开。也可在「设置 → 更新」中手动检查或关闭自动检查。
+
+- 0.4.x 及更早版本需手动升级一次。先完成录制，从右下角托盘退出，再将新版 ZIP 解压到原目录。装过 Codex 插件的用户在同一目录重新运行 `Install.cmd`，重开需要新版插件的 Codex 会话。
+- 应用运行时默认每天向 [EmberVers/CueFrame 的正式发布页](https://github.com/EmberVers/CueFrame/releases/latest) 检查一次。检查不上传截图、录屏、快捷键或设备信息。只有点击更新才会下载软件。网络故障时可继续采集。
+- 下载后核对 GitHub 提供的 SHA-256、包内文件、程序及插件版本。新版放在 `%LOCALAPPDATA%\CueFrame\Updates`，首次加载界面成功后切换默认版本。保留原来的便携目录或 Codex 安装入口，重开时会转入新版。若需要完全离线搬迁，请下载最新版 ZIP。
+- 录制、框选、试听、待处理草稿或面板回执会阻止重启。在下载中开始采集时，完成操作后再点一次更新。已打开的 Codex 连接保持运行，新连接使用更新后的程序。Codex 插件清单仍显示注册来源的版本，实际窗口版本可用 `--cli status` 查看。
 
 ### 接入 Codex（可选）
 
@@ -63,6 +72,7 @@ codex plugin add cueframe@cueframe-local
 $exe = (Resolve-Path .\plugin\bin\CueFrame.exe).Path
 & $exe --cli help | ConvertFrom-Json
 & $exe --cli status | ConvertFrom-Json
+& $exe --cli update check | ConvertFrom-Json
 & $exe --cli open bubble | ConvertFrom-Json
 & $exe --cli open window | ConvertFrom-Json
 & $exe --cli history list --limit 10 | ConvertFrom-Json
@@ -82,11 +92,19 @@ pwsh -File tools/build.ps1
 .\plugin\bin\CueFrame.exe
 ```
 
-首次构建会下载 nlohmann/json 和 Microsoft WebView2 SDK，按 SHA-256 校验。界面使用随仓库提供的 G.A.T.E 运行资源，无需拉取设计系统仓库。可选字体 MiSans 和 Gilroy 只从本机加载，缺少时使用系统字体。
+首次构建会下载 nlohmann/json、miniz 和 Microsoft WebView2 SDK，按 SHA-256 校验。界面使用随仓库提供的 G.A.T.E 运行资源，无需拉取设计系统仓库。可选字体 MiSans 和 Gilroy 只从本机加载，缺少时使用系统字体。
 
 运行 `pwsh -File tools/package.ps1` 可在 `dist` 下生成便携包。开发检查需加 `-Checks` 构建，具体步骤见源码里的 `AGENTS.md`。部分检查使用 Python、Playwright、Chrome、NumPy、OpenCV 和 FFmpeg。
 
+## 发布新版本
+
+维护者把改动推到 `Dev` 后，在 [Actions → 发布 CueFrame](https://github.com/EmberVers/CueFrame/actions/workflows/release.yml) 选择 `Dev`，点 **Run workflow**。可以填一行更新说明。版本号留空会使用尚未发布的项目版本，已有标签时自动递增最后一位。也可以指定更高的三段版本号，例如 `0.6.0`。
+
+工作流构建并测试 Windows x64 包，在同一提交上对齐 `Dev`、`Release` 和版本标签，核对草稿中的 ZIP 和 SHA-256 后才公开。普通推送不会触发发布。发布完成后拉取最新 `Dev`，保留自动生成的版本提交。
+
 ## 第三方组件
+
+- miniz 的许可见 `plugin/assets/miniz-license.txt`。
 
 - nlohmann/json 的许可见 `plugin/assets/json-license.txt`。
 - Microsoft WebView2 SDK 的许可与声明见 `plugin/assets/webview2-LICENSE.txt` 和 `plugin/assets/webview2-NOTICE.txt`。

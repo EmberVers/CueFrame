@@ -2,6 +2,7 @@
 #include "controls.h"
 #include "plugin.h"
 #include "studio.h"
+#include "update.h"
 #include <commctrl.h>
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -9,6 +10,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     LPWSTR* args = CommandLineToArgvW(GetCommandLineW(), &argc);
     auto arg = [&](int i) -> std::wstring { return args && i < argc ? args[i] : L""; };
     auto mode = arg(1);
+    if (auto result = cf::updates::forward(mode)) {
+        LocalFree(args);
+        return *result;
+    }
     if (mode == L"--cli") {
         cf::vector<cf::string> parts;
         for (int i = 2; i < argc; ++i)
@@ -25,7 +30,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         InitCommonControlsEx(&ic);
         cf::Runtime runtime;
         cf::Studio window;
-        return window.run(mode == L"--panel" && cf::validToken(ticket) ? ticket : "", mode == L"--bubble");
+        return window.run(mode == L"--panel" && cf::validToken(ticket) ? ticket : "",
+                          mode == L"--bubble" || mode == L"--upgrade-bubble",
+                          mode == L"--upgrade" || mode == L"--upgrade-bubble");
     } catch (const std::exception& e) {
         MessageBoxW(nullptr, cf::wide(e.what()).c_str(), L"CueFrame", MB_ICONERROR);
         return 1;

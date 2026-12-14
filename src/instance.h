@@ -39,7 +39,7 @@ class InstanceGate {
     static bool recoverLegacyTools();
     static string notify(Change change);
     static bool dismissLegacy();
-    bool enter(const string& ticket, uint64_t build = version(), bool asBubble = false);
+    bool enter(const string& ticket, uint64_t build = version(), bool asBubble = false, bool updating = false);
     void ready(HWND window, uint64_t build = version());
     void release();
 };

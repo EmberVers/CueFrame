@@ -241,7 +241,7 @@ static bool wake(const Peer& p, const string& ticket, bool asBubble) {
     raiseWindow(p);
     return sent && accepted;
 }
-static bool retireWindow(const Peer& p) {
+static bool retireWindow(const Peer& p, bool updating) {
     Handle process(OpenProcess(SYNCHRONIZE, FALSE, p.pid));
     if (!p.alive())
         return true;
@@ -255,12 +255,12 @@ static bool retireWindow(const Peer& p) {
             return true;
         if (p.modern) {
             DWORD_PTR response{};
-            if (!SendMessageTimeoutW(p.window, InstanceGate::retire, 0, 0, SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 2000,
-                                     &response))
+            if (!SendMessageTimeoutW(p.window, InstanceGate::retire, updating ? GetCurrentProcessId() : 0, 0,
+                                     SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 2000, &response))
                 return !p.alive();
             if (response == 1)
                 break;
-            if (response != 2)
+            if (updating || response != 2)
                 return false;
             if (!requested) {
                 requested = true;
@@ -360,7 +360,7 @@ void InstanceGate::release() {
     owner = false;
     lock = nullptr;
 }
-bool InstanceGate::enter(const string& ticket, uint64_t build, bool asBubble) {
+bool InstanceGate::enter(const string& ticket, uint64_t build, bool asBubble, bool updating) {
     lock = CreateMutexW(nullptr, FALSE, gateName);
     auto status = lock ? WaitForSingleObject(lock, 5000) : WAIT_FAILED;
     owner = status == WAIT_OBJECT_0 || status == WAIT_ABANDONED;
@@ -372,9 +372,14 @@ bool InstanceGate::enter(const string& ticket, uint64_t build, bool asBubble) {
     }
     auto list = peers();
     bool useExisting = !list.empty() && list.front().build >= build;
+    // A downloaded replacement may only take over the exact waiting owner.
+    // Do not wake, replace or wait on another session if the user moved on.
+    if (updating && (list.size() != 1 || useExisting || !list.front().modern))
+        return false;
     for (size_t i = useExisting ? 1 : 0; i < list.size(); ++i) {
-        if (!retireWindow(list[i])) {
-            raiseWindow(list[i]);
+        if (!retireWindow(list[i], updating)) {
+            if (!updating)
+                raiseWindow(list[i]);
             busy(ticket);
             return false;
         }

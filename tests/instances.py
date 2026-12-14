@@ -60,12 +60,27 @@ try:
     busy=ticket()
     assert run(5,busy).wait(timeout=5)==0
     assert json.loads((handoff/f"{busy}.json").read_text())["state"]=="busy"
+    # The signed-in user may have started a draft while the package downloaded.
+    refused=run(6,'upgrade')
+    assert refused.wait(timeout=6)==0
+    wait(lambda: (out/'retained.json').exists())
+    assert single()==upgraded and state(upgraded)['draft']
     next_owner = run(6)
     time.sleep(.6)
     assert upgraded.poll() is None and state(upgraded)["draft"] and not state(next_owner)
     (out/"save").touch()
     wait(lambda: upgraded.poll()==0 and state(next_owner).get("version")==6)
     assert single()==next_owner
+    stranger=run(7,'uninvited')
+    assert stranger.wait(timeout=6)==0 and single()==next_owner
+    failed=run(7,'start-failed')
+    assert failed.wait(timeout=6)==0
+    wait(lambda: json.loads((out/'retained.json').read_text())['pid']==failed.pid)
+    assert single()==next_owner
+    current=run(7,'upgrade')
+    wait(lambda: next_owner.poll()==0 and state(current).get('version')==7)
+    assert single()==current
+    print('Update handoff rejected unknown and busy candidates, survived failed startup, then transferred ownership.')
     assert [p.read_bytes() for p in (out/"data/Clips").glob("*.png")]==[b"synthetic draft"]
     print("7 concurrent starts -> 1 owner; two panel handoffs, downgrade refusal, legacy shortcut, upgrade, busy and draft preservation passed")
 finally:

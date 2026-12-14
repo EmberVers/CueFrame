@@ -23,7 +23,7 @@ if ($match.Count) {
 }
 function Test-CueFrameInstall($Destination) {
   $files=@('plugin.json','mcp.json','ui\app.js','ui\view.js','ui\style.css','ui\Index.html','ui\gate.js','ui\gate.css',
-           'assets\gate-source.json','bin\CueFrame.exe','assets\icon.svg','skills\cueframe\SKILL.md')
+           'assets\gate-source.json','assets\miniz-license.txt','bin\CueFrame.exe','assets\icon.svg','skills\cueframe\SKILL.md')
   if(Test-Path -LiteralPath (Join-Path $plugin 'ui\fonts\index.css')) {
     $files+=@(Get-ChildItem -LiteralPath (Join-Path $plugin 'ui\fonts') -File | ForEach-Object { 'ui\fonts\'+$_.Name })
   }

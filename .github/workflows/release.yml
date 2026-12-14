@@ -1,0 +1,42 @@
+name: 发布 CueFrame
+run-name: 发布 CueFrame ${{ inputs.version || '下一个版本' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号，留空则自动递增补丁号（例如 0.5.1）'
+        required: false
+        type: string
+      notes:
+        description: '这次更新的内容（可选）'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cueframe-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'EmberVers/CueFrame' && github.ref == 'refs/heads/Dev'
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+      - name: 构建并验证 Windows x64 便携包
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: ./tools/prepare-release.ps1 -Version $env:RELEASE_VERSION -Auto
+      - name: 发布已校验的版本
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_NOTES: ${{ inputs.notes }}
+        run: ./tools/publish.ps1

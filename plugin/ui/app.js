@@ -62,7 +62,9 @@
     mount('days',Gate.ComboBox({label:'自动清理',value:days,searchable:false,
       options:[1,3,7,14,30,90].map(value=>({value,label:value+' 天后'})),onChange:n=>post('days',{days:n})}));
     $('prefTabs').append(Gate.SegmentedControl({label:'设置分类',value:'audioTab',
-      options:[['audioTab','声音'],['videoTab','录制'],['keyTab','快捷键']].map(option),onChange:tab}));
+      options:[['audioTab','声音'],['videoTab','录制'],['keyTab','快捷键'],['updateTab','更新']].map(option),onChange:tab}));
+    view.place('autoUpdate',Gate.Switch({label:'自动检查更新',key:'autoUpdate',value:true,
+      onChange:value=>post('automaticUpdates',{value})}));
     shortcutNames.forEach((label,i)=>{
       const row=document.createElement('div');row.className='setting key-row';
       const title=document.createElement('div');title.className='key-title';title.textContent=label;
@@ -402,6 +404,20 @@
     }
     resize();
   }
+  function updates(j){
+    view.updateBubble(j);
+    const fetching=j.phase==='fetching',checking=j.phase==='checking';
+    const status=$('updateStatus');
+    status.textContent=j.error||(checking?'正在检查…':fetching?(j.progress===100?'正在校验…':'下载中 '+j.progress+'%'):
+      j.available?'新版本 '+j.available:j.phase==='current'?'已是最新版本':'');
+    status.classList.toggle('fault',!!j.error);
+    $('settingsBtn').classList.toggle('has-update',!!j.available);
+    $('autoUpdate').setValue(j.automatic);
+    const action=view.textButton('updateAction',fetching?'正在更新':checking?'正在检查':
+      j.available?'更新并重启':'检查更新',j.available?'download':'reset',j.available?'primary':'normal');
+    action.disabled=checking||fetching;
+    action.onclick=()=>post(j.available?'installUpdate':'checkUpdate');
+  }
   function onNative(j){
     switch(j.event){
       case 'init':
@@ -409,6 +425,8 @@
         if(samples)clearTest();
         if(j.localFonts)view.useLocalFonts();
         if(j.version)view.versionTip(j.version,j.localFonts);
+        $('appVersion').textContent='CueFrame '+(j.version||'');
+        if(!$('updateAction').dataset.state)updates({phase:'idle',automatic:true});
         linked=j.link||'';days=j.days||7;fields.days.setValue(days);
         hotkeys=j.keys||[];drawKeys();
         Object.assign(settings,j.settings);renderDevices(j.devices||[]);show('home');
@@ -425,6 +443,7 @@
         if(page==='preview'&&clip?.draft)preview(clip);
         if(page==='prefs'&&!$('audioTab').hidden)$('permission').hidden=false;
         warn(j.error);break;
+      case 'update':updates(j);break;
       case 'days':days=j.value;fields.days.setValue(days);break;
       case 'preferences':
         Object.assign(settings,j.settings);days=j.days;fields.days.setValue(days);paint();
@@ -488,7 +507,9 @@
             clip=null;fromHistory=false;historyScroll=0;show('home');
           }
         }
-        document.body.classList.toggle('mini',j.value);$('bubble').hidden=!j.value;break;
+        document.body.classList.toggle('mini',j.value);$('bubble').hidden=!j.value;
+        if(j.value)view.measureBubble(post);
+        break;
       case 'waiting':waiting=true;pendingAck();break;
       case 'ack':
         if(j.name!==clip?.name)return;

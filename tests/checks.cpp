@@ -10,6 +10,7 @@
 #include "studio_test.h"
 #include "clipboard_fixture.h"
 #include "window_fixture.h"
+#include "update_fixture.h"
 namespace cf {
 void setTestRoot(const fs::path&);
 }
@@ -17,6 +18,15 @@ using namespace cf;
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
     auto dir = executable().parent_path() / L"check";
     setTestRoot(dir / L"sandbox");
+    if (wstring(args) == L"--relay-cli" || wstring(args) == L"--relay-mcp") {
+        auto id = readJson(dir / "update-test.json").value("sandbox", "");
+        if (!validToken(id))
+            return 3;
+        setTestRoot(dir / L"update-checks" / id);
+        return updates::checkRelay(wstring(args) == L"--relay-mcp");
+    }
+    if (wstring(args) == L"--update-test" || wstring(args) == L"--update-online")
+        return checkUpdatePackage(dir, wstring(args) == L"--update-online");
     if (wstring(args).starts_with(L"--control ")) {
         int count{};
         auto argv = CommandLineToArgvW(GetCommandLineW(), &count);

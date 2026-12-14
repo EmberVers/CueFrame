@@ -14,3 +14,4 @@ plugin/assets/icon.svg text eol=lf
 plugin/ui/gate.css text eol=lf
 plugin/ui/gate.js text eol=lf
 src/gate_tokens.h text eol=lf
+plugin/assets/miniz-license.txt text eol=lf

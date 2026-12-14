@@ -15,11 +15,23 @@ struct StudioProbe {
         setTestRoot(root / L"data");
         auto file = root / (std::to_wstring(GetCurrentProcessId()) + L".json");
         InstanceGate gate;
+        const bool updateChild = id == "upgrade" || id == "start-failed";
+        if (updateChild) {
+            writeFile(root / "offer.json", json{{"pid", GetCurrentProcessId()}}.dump());
+            const auto limit = now() + 4 * second;
+            while (readJson(root / "allowed.json").value("pid", 0u) != GetCurrentProcessId() && now() < limit)
+                Sleep(10);
+            require(readJson(root / "allowed.json").value("pid", 0u) == GetCurrentProcessId(),
+                    "missing update owner");
+            if (id == "start-failed")
+                return 0;
+        }
+        const bool uninvited = id == "uninvited";
         if (!validToken(id))
             id.clear();
         auto version = (2ULL << 32) | (uint64_t(patch) << 16);
         const bool legacy = patch == 1;
-        if (!legacy && !gate.enter(id, version)) {
+        if (!legacy && !gate.enter(id, version, false, updateChild || uninvited)) {
             writeFile(file, R"({"state":"redirected"})");
             return 0;
         }
@@ -50,6 +62,7 @@ struct StudioProbe {
         else
             SetTimer(h, 5, 250, nullptr);
         string last;
+        DWORD lastOffer = readJson(root / "allowed.json").value("pid", 0u);
         auto until = now() + 40 * second;
         while (IsWindow(h) && now() < until) {
             MSG m{};
@@ -59,6 +72,25 @@ struct StudioProbe {
             }
             if (!IsWindow(h))
                 break;
+            if (!s.updateProcess) {
+                DWORD pid = readJson(root / "offer.json").value("pid", 0u);
+                if (pid && pid != lastOffer && pid != GetCurrentProcessId()) {
+                    lastOffer = pid;
+                    s.updateProcess = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+                    require(s.updateProcess != nullptr, "cannot watch synthetic candidate");
+                    s.updateDeadline = GetTickCount64() + 6000;
+                    s.update.phase = "fetching";
+                    s.webReady = true;
+                    writeFile(root / "allowed.json", json{{"pid", pid}}.dump());
+                }
+            }
+            if (s.updateProcess) {
+                s.checkUpdateProcess();
+                if (!s.updateProcess && s.update.phase == "failed") {
+                    s.webReady = false;
+                    writeFile(root / "retained.json", json{{"pid", lastOffer}, {"state", "retry"}}.dump());
+                }
+            }
             if (draft && fs::exists(root / L"save")) {
                 s.current = keep(s.current, true);
                 draft = false;
@@ -329,6 +361,40 @@ struct StudioProbe {
                      b.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))}))") == true,
                 "bubble commands missing, cropped or obscured");
         snap(s, dir / L"actual-bubble.png");
+        auto original = s.update;
+        s.update.phase = "checking";
+        s.receiveUpdate({{"latest", "9.90.1"}});
+        spin([&] { return s.update.width > 133; }, "update did not widen bubble");
+        delay(160);
+        require(bubbleVisible() && script(s, LR"(document.querySelectorAll('#bubble button').length===4 &&
+             document.querySelector('#bubbleUpdate').getAttribute('aria-label').includes('9.90.1') &&
+             [...document.querySelectorAll('#bubble button,#drag')].every(b=>{const r=b.getBoundingClientRect();
+               return r.width>=15 && r.height>=25 && r.top>=0 && r.bottom<=innerHeight && r.left>=0 && r.right<=innerWidth &&
+                 b.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))}))") == true,
+                "update controls clipped or inactive");
+        snap(s, dir / L"actual-bubble-update.png");
+        doc["updateWidth"] = s.update.width;
+        s.testing = true;
+        clickButton(s, L"#bubbleUpdate");
+        spin([&] { return s.update.phase == "failed"; }, "active audition permitted update");
+        require(!s.updateWorker.joinable() && !s.closing, "audition launched update worker");
+        s.testing = false;
+        s.update.phase = "fetching";
+        s.waitingAck = true;
+        s.receiveUpdate({{"staged", "must-not-start"}});
+        require(s.update.phase == "failed" && s.update.error.find("当前操作") != string::npos && !s.closing,
+                "update ignored pending receipt");
+        s.waitingAck = false;
+        s.bubbleTip.hide();
+        s.update.phase = "fetching";
+        s.receiveUpdate({{"latest", "0.1.0"}});
+        spin([&] { return s.update.width == 133; }, "withdrawn offer remained visible");
+        require(s.update.available.empty() && script(s, L"document.querySelectorAll('#bubble button').length") == 3,
+                "withdrawn offer or downgrade left an update prompt");
+        s.update = original;
+        s.saveUpdatePolicy();
+        s.notifyUpdate();
+        doc["updateProtection"] = true;
         require(bubbleVisible(), "bubble lost topmost after paint");
         SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         require(!bubbleVisible() && s.compact && IsWindowVisible(window),

@@ -369,6 +369,14 @@ struct Harness {
                     "dismissing hint cancelled capture or changed selection");
             visibleReady(picker);
             doc["hintEscapeKeepsSelection"] = true;
+            owner.update.phase = "fetching";
+            owner.update.available = "9.90.1";
+            owner.receiveUpdate({{"staged", "must-not-start"}});
+            require(!owner.closing && owner.update.error.find("当前操作") != string::npos && !owner.result &&
+                        EqualRect(&picker.choice, &beforeHint),
+                    "download completion interrupted selection");
+            owner.update = {};
+            doc["updateKeepsSelection"] = true;
             BYTE opacity{};
             DWORD flags{};
             auto veil = picker.shade.handle();

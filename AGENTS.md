@@ -12,6 +12,12 @@
 - `src/plugin.cpp` 的 stdio 服务和 WebView2 共用 `plugin/ui/Index.html`、`view.js`、`style.css` 和 `app.js`。`view.js` 负责控件组装，`app.js` 负责状态与消息。MCP Apps 的 ui/message 必须带 send=false，草稿能力不可用时退回复制。
 - 先变更 CMake 项目版本并构建，再同步 `plugin/plugin.json`。本地市场已指向此仓，提前改清单可能缓存旧二进制。发布升级后从开始菜单启动新版，核实单实例接管。禁止按进程名批量终止，不能打断录制或丢弃用户草稿。
 
+## 在线更新和发布
+
+- `src/update_network.cpp` 只读 EmberVers/CueFrame 的最新正式版。点击更新时再次核对版本。禁止从 WebView、命令行或设置接收下载地址、安装路径、校验值或脚本。自动检查默认每天一次，禁止静默安装。
+- `src/update.cpp` 与 `tools/package.ps1` 共用 `tools/package-files.txt`，校验 ZIP 与文件后分目录保存，窗口 ready 后才切换入口。旧版用已知清单解压，变更便携包文件集合前先考虑升级兼容。禁止覆盖源码、便携根目录、Codex 缓存或中断 stdio。更新时 `src/studio_updates.cpp` 在点击和下载完成时都要核对采集、试听、草稿和对话状态。
+- `pwsh -File tools/prepare-release.ps1` 在本地构建和验证，不发版。发布要先明确获准，再在已验收的 `Dev` 上手动运行 `.github/workflows/release.yml`，核对最终分支、标签、Release、匿名下载与 `python tests/updates.py --online`。若流程中断，核实草稿和提交后用相同版本重试。不要重写已发布的标签。
+
 ## G.A.T.E
 
 - 使用 G.A.T.E 的公开组件，宿主保留布局、录制专用图形和状态绑定。开关、复选框、分段选择、下拉、输入、提示、对话框优先复用公开实现。不要在宿主覆写组件内部结构或另建平替样式。

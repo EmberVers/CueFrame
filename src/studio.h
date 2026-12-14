@@ -41,6 +41,27 @@ class Studio {
     std::deque<json> inbox;
     std::optional<Result> result;
     fs::path current;
+    struct UpdateState {
+        bool loaded = false, automatic = true;
+        int width = 0, progress = 0;
+        int64_t nextCheck = 0;
+        string phase = "idle", available, error;
+        bool working() const { return phase == "checking" || phase == "fetching"; }
+    } update;
+    // Declared after the inbox so a worker cannot outlive its delivery queue.
+    std::jthread updateWorker;
+    HANDLE updateProcess = nullptr;
+    ULONGLONG updateDeadline = 0;
+    void checkUpdateProcess();
+    static constexpr UINT updateTimer = 7, updateHintTimer = 8;
+    void initUpdates();
+    void notifyUpdate();
+    void saveUpdatePolicy();
+    void pollUpdates();
+    void requestUpdate(bool install);
+    void receiveUpdate(const json& event);
+    void updateError(const string& reason);
+    bool safeToRestart() const;
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     LRESULT handle(UINT msg, WPARAM wp, LPARAM lp);
     HRESULT attach(ICoreWebView2Controller* instance);
@@ -80,6 +101,6 @@ class Studio {
     void launchWeb();
 
   public:
-    int run(string id, bool asBubble = false);
+    int run(string id, bool asBubble = false, bool updating = false);
 };
 } // namespace cf
