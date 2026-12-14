@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(CueFrame VERSION 0.4.1 LANGUAGES CXX RC)
+project(CueFrame VERSION 0.4.2 LANGUAGES CXX RC)
 configure_file(src/version.h.in generated/version.h @ONLY)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 set(webview "${PROJECT_SOURCE_DIR}/.deps/webview2/build/native")

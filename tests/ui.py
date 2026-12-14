@@ -47,13 +47,21 @@ def native(page):
     page.locator('#checkMic').click()
     page.evaluate("recv({event:'level',duration:1,input:0.01,out:0.2})")
     assert page.locator('#checkMic').inner_text().startswith('结束')
-    assert page.locator('#compactBtn').count()==0
-    assert page.locator('#minBtn').is_enabled() and page.locator('#exitBtn').is_enabled()
+    assert page.locator('#compactBtn,#exitBtn').count()==0
+    assert page.locator('#titlebar button.native').count()==1
+    assert page.locator('#minBtn').is_enabled() and page.locator('#minBtn').is_visible()
     page.locator('#minBtn').click()
     assert page.evaluate('messages.at(-1).action')=='minimize'
     page.evaluate("recv({event:'compact',value:true})")
     assert page.locator('#bubble').is_visible() and not page.locator('#studio').is_visible()
-    page.locator('#expandBtn').click()
+    expand=page.get_by_role('button',name='展开面板',exact=True)
+    assert expand.get_attribute('title')=='展开面板'
+    assert expand.evaluate("""button=>{
+        const icon=document.createElement('template')
+        icon.innerHTML=Gate.icon('fit')
+        return button.querySelector('svg').isEqualNode(icon.content.firstElementChild)
+    }""")
+    expand.click()
     assert page.evaluate('messages.at(-1)')=={'action':'compact','value':False}
     page.evaluate("recv({event:'compact',value:false})")
     page.locator('#checkMic').click()

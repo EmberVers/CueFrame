@@ -5,7 +5,7 @@
 ## 入口
 
 - Windows 桌面用 `src/main.cpp`、`src/studio.cpp`、`src/overlay.cpp`。快捷键在 `src/keys.cpp`，文件生命周期在 `src/storage.cpp`。
-- `src/tray.cpp` 管理通知区域图标。主窗口和气泡都使用 `WS_EX_TOOLWINDOW`。最小化、×、Alt+F4、取消框选及完成复制均回到可见的置顶气泡，保留快捷键和气泡位置。日常操作中只有通知区域右键菜单可退出。单实例升级仍走受保护的接管流程。框选确认后的暗幕单独铺在工具条和画布后面，开始录制前撤掉，不能写进素材。
+- `src/tray.cpp` 管理通知区域图标。主窗口和气泡都使用 `WS_EX_TOOLWINDOW`。标题栏仅保留最小化作为收起入口，气泡用四角展开图标恢复面板。最小化、Alt+F4、取消框选及完成复制均回到可见的置顶气泡，保留快捷键和气泡位置。日常操作中只有通知区域右键菜单可退出。单实例升级仍走受保护的接管流程。框选确认后的暗幕单独铺在工具条和画布后面，开始录制前撤掉，不能写进素材。
 - `src/instance.cpp` 负责跨版本启动互斥和窗口复用。`--cli status` 的 `window` 反映实际窗口状态。`--cli open bubble` 和 `cueframe_open` 的 `view=bubble` 共用找回逻辑。重复打开时，保留已选画面与笔迹，录制中只找回工具条。未确认可见之前不要回报打开成功。`src/controls.cpp` 给 CLI 和 MCP 共用。管理接口只处理用户授权的内容。历史页与 CLI、MCP 共用清理清单和文件版本校验。桌面批量清理只覆盖所有未固定项，不受列表分页影响，保留草稿、固定项和未登记的旧素材。缩略图只按需读取本机文件，及时释放媒体句柄。
 - 截图模式在选区内部双击、Enter 和相机共用同一完成流程。录屏双击准备区开始，停止时等 MP4 封装完成。`src/studio.cpp` 先按保留期保存，再由 `src/clipboard.cpp` 复制。普通完成不弹出预览或保存确认，不向会话传递素材。历史里的“复制”同样不写入路径文本。仅显式“加入当前对话”可交付草稿。
 - `src/recorder.cpp` 统一时间线，`src/audio.cpp` 负责 WASAPI 和试听，`src/media.cpp` 负责 Media Foundation，`src/window_capture.cpp` 只采目标窗口。`src/region_capture.cpp` 只在固定区域的录制流里过滤 CueFrame 自己的工具。禁止在产品窗口设置全局捕获排除，远程用户会看不见仍可点击的控件。

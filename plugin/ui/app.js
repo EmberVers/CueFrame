@@ -506,7 +506,6 @@
   $('checkMic').onclick=testMic;
   $('dismissTest').onclick=clearTest;
   $('historyBtn').onclick=()=>leave(()=>native?post('history'):launch('history'));
-  $('exitBtn').onclick=()=>post('close');
   $('minBtn').onclick=()=>post('minimize');
   document.querySelector('header').onpointerdown=e=>{
     if(e.button===0&&!e.target.closest('button'))post('drag');

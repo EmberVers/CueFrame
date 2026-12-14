@@ -42,11 +42,10 @@ const CueView = (() => {
     action('backBtn','返回','back');
     action('historyBtn','本地历史','timecode');
     action('settingsBtn','设置','variables');
-    for(const [id,label,name] of [['minBtn','收起为气泡','minus'],['exitBtn','关闭面板','close']])
-      action(id,label,name).classList.add('native');
+    action('minBtn','收起为气泡','minus').classList.add('native');
     const shot=command('截图标注','cf-shot'),video=command('录屏讲解','cf-record');
     shot.dataset.act='shot';video.dataset.act='video';
-    const expand=action('expandBtn','展开','external');
+    const expand=action('expandBtn','展开面板','fit');
     // This window is only one row high. The host can show native titles
     // outside its bounds, leaving the three commands unobstructed.
     for(const button of [video,shot,expand]){

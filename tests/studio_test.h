@@ -110,8 +110,10 @@ struct StudioProbe {
         return result;
     }
     // Verify the actual hit area in the offscreen WebView. No desktop input is generated.
-    static void clickVideoButton(Studio& s, const wchar_t* bounds) {
-        auto point = script(s, bounds);
+    static void clickButton(Studio& s, const wchar_t* selector) {
+        const wstring bounds = wstring(L"(()=>{const r=document.querySelector('") + selector +
+                               L"').getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()";
+        auto point = script(s, bounds.c_str());
         for (auto kind : {"mousePressed", "mouseReleased"}) {
             bool got = false;
             HRESULT status = E_PENDING;
@@ -288,7 +290,12 @@ struct StudioProbe {
             require(ok, "tray menu lost the only exit or offered hiding the bubble");
         };
         checkMenu(L"收起为气泡");
-        script(s, L"document.getElementById('settingsBtn').click();document.getElementById('minBtn').click()");
+        require(script(s, LR"(!document.querySelector('#exitBtn,#compactBtn') &&
+                     document.querySelectorAll('#titlebar button.native').length===1 &&
+                     document.querySelector('#titlebar button.native').id==='minBtn')") == true,
+                "titlebar must have just one window control");
+        script(s, L"document.getElementById('settingsBtn').click()");
+        clickButton(s, L"#minBtn");
         spin(bubbleVisible, "minimize lost the floating bubble");
         require(SendMessageW(window, InstanceGate::inspect, 0, 0) == InstanceGate::bubble && hasIcon(),
                 "missing bubble or tray");
@@ -307,11 +314,11 @@ struct StudioProbe {
         spin(bubbleVisible, "floating state did not recover after demotion");
         doc["minimize"] = "visible, interactive, topmost restored without activation";
         checkMenu(L"打开 CueFrame");
-        script(s, L"document.getElementById('expandBtn').click()");
+        clickButton(s, L"#expandBtn");
         spin([&] { return !s.compact; }, "bubble expansion failed");
         require(script(s, L"!document.getElementById('prefs').hidden") == true, "minimize lost preferences page");
-        script(s, L"document.getElementById('exitBtn').click()");
-        spin(bubbleVisible, "panel close exited instead of showing bubble");
+        SendMessageW(window, WM_SYSCOMMAND, SC_CLOSE, 0);
+        spin(bubbleVisible, "system close exited instead of showing bubble");
         s.trayChoice(Studio::TrayChoice::toggle);
         require(!s.compact && script(s, L"!document.getElementById('home').hidden") == true,
                 "panel close did not reset home");
@@ -532,9 +539,7 @@ struct StudioProbe {
                 LR"(document.querySelector('video').paused && document.querySelector('video').currentTime>11.9)") ==
                 true,
             "preview seek failed");
-        clickVideoButton(
-            s,
-            LR"((()=>{const r=document.querySelector('#transport [aria-label=全屏]').getBoundingClientRect(); return [r.x+r.width/2,r.y+r.height/2]})())");
+        clickButton(s, L"#transport [aria-label=全屏]");
         delay(420);
         doc["fullscreen"] = script(
             s,
@@ -566,7 +571,7 @@ struct StudioProbe {
         auto state = readJson(receipt(s.ticket));
         require(state.value("state", "") == "selected", "draft delivery not requested");
         auto saved = s.current;
-        s.receive({{"action", "close"}});
+        SendMessageW(window, WM_CLOSE, 0, 0);
         checkMenu(L"打开 CueFrame", false);
         s.trayChoice(Studio::TrayChoice::quit);
         require(bubbleVisible() && s.waitingAck && s.current == saved, "close or quit disturbed a pending delivery");
@@ -595,7 +600,7 @@ struct StudioProbe {
         fs::copy_file(wide(movie), draft2);
         s.display(draft2);
         delay(320);
-        script(s, L"document.getElementById('exitBtn').click()");
+        SendMessageW(window, WM_CLOSE, 0, 0);
         spin(bubbleVisible, "close with unsaved work lost the bubble");
         require(s.current == draft2 && fs::exists(draft2) &&
                     script(s, L"!document.querySelector('dialog[open]')") == true,
@@ -676,7 +681,7 @@ struct StudioProbe {
         editSaved(saved, lookup(saved).revision, SavedAction::erase);
         s.installTray();
         spin(hasIcon, "tray was not restored for exit");
-        s.receive({{"action", "close"}});
+        SendMessageW(window, WM_CLOSE, 0, 0);
         spin(bubbleVisible, "final panel close lost bubble");
         checkMenu(L"打开 CueFrame");
         s.trayChoice(Studio::TrayChoice::quit);

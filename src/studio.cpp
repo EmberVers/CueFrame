@@ -314,8 +314,8 @@ void Studio::receive(const json& j) {
             fitVideo(value);
         return;
     }
-    if (action == "close" || action == "minimize") {
-        collapse(true, action == "close");
+    if (action == "minimize") {
+        collapse(true);
         return;
     }
     if (action == "compact") {
