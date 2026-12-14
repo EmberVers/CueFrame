@@ -17,7 +17,6 @@ if ($v -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+\z' -or (Get-Item plugin/bin/CueFrame.
 $tag = "v$v"
 $zip = "CueFrame-$v-win-x64.zip"
 $sum = 'SHA256SUMS.txt'
-$files = @($zip, $sum)
 $latest = gh api "repos/$repo/releases/latest" | ConvertFrom-Json
 if ([version]$latest.tag_name.TrimStart('v') -ge [version]$v) { throw "Already published $tag or newer." }
 $expected = (Get-FileHash "dist/$zip").Hash.ToLowerInvariant()
@@ -66,15 +65,8 @@ if ($entry) {
 } else {
   gh release create $tag "dist/$zip" "dist/$sum" --repo $repo --draft --verify-tag --target $commit --title $title --notes-file $notes
 }
-$entry = Get-CueFrameRelease
-if (!$entry -or !$entry.draft -or @($entry.assets).Count -ne 2) { throw 'Incomplete draft.' }
-foreach ($name in $files) {
-  $asset = $entry.assets | Where-Object { $_.name -ceq $name }
-  if (!$asset -or $asset.state -ne 'uploaded' -or $asset.digest -cne ('sha256:'+(Get-FileHash "dist/$name").Hash.ToLowerInvariant())) {
-    throw "GitHub checksum did not match for $name"
-  }
-}
-gh release edit $tag --draft=false --latest --repo $repo
+$id = & "$PSScriptRoot/verify-draft.ps1" -Tag $tag -Commit $commit -AssetDir (Join-Path $PWD 'dist')
+gh api --method PATCH "repos/$repo/releases/$id" -F draft=false -f make_latest=true --jq '.html_url'
 $url = "https://github.com/$repo/releases/tag/$tag"
 Write-Output $url
 Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "[$title]($url) · SHA-256 $expected"
