@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(CueFrame VERSION 0.5.0 LANGUAGES C CXX RC)
+project(CueFrame VERSION 0.5.1 LANGUAGES C CXX RC)
 set(package_list "${PROJECT_SOURCE_DIR}/tools/package-files.txt")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${package_list}")
 file(STRINGS "${package_list}" package_paths)
