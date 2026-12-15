@@ -33,6 +33,12 @@ npm install --prefix .deps/gate-build --ignore-scripts --no-audit --no-fund --no
 node tools/sync-gate.mjs "$env:GATE_ROOT"
 ```
 
+## 协作
+
+- 派单时每回合只做一件事，讲清入口、不能改的地方，并附一个反例。
+- 出错时留在原会话，把失败的动作和实际报错直接交给该会话的执行者。反复重读仍没有改动，就把任务拆小。
+- 执行者先自查，主会话再在隔离树里从真实入口复验，明确区分没测和通过。
+
 ## 验证
 
 在 Dev 运行 `pwsh -File tools/build.ps1 -Checks`。准备合成输入用 `pwsh -File tests/speech.ps1`。依次运行 `build/Release/CueFrameChecks.exe` 的 --sync、--sync-sw、--sync60、--state、--overlay、--clipboard、--web、--audition、--window、--affinity 参数。每次等待退出并检查退出码和 `build/Release/check` 下对应报告。--overlay 在隔离桌面使用合成底图，--window 只捕获测试程序自己的 HWND，--affinity 用自有色块验证外部可见、录制过滤、底图变化和旧版全局排除的负对照，Windows 锁定或色块遮挡时保留失败结果，切勿绕过检查。禁止把用户桌面和麦克风用于自动测试。--clipboard 使用独立的 Shell IDataObject 验证 PNG、位图、文件列表和占用重试，不改用户剪贴板。
