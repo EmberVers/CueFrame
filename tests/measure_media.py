@@ -80,6 +80,71 @@ def check_overlay():
  assert ui['oneTakeFps']==45 and video['avg_frame_rate']=='45/1'
  assert (video['width'],video['height'])==(900,560)
  print({'shot':'369x215','fps':ui['oneTakeFps'],'palette':ui['palette']})
+ check_toolbar_toggle(ui['toolbarToggle'])
+ check_toolbar_palette(ui['toolbarPalette'])
+def check_toolbar_palette(report):
+ # Exercise the preflight switch and the live palette, including the floating
+ # label. The frozen background must still be clean when the switch goes off.
+ movie=cv2.VideoCapture(report['file'])
+ frames=[]
+ while True:
+  ok,img=movie.read()
+  if not ok:break
+  frames.append(img)
+ movie.release()
+ assert len(frames)==report['frames'] and len(frames)>20
+ def has_bar(frame):
+  return (frame.max(axis=2)<95).sum()>8000
+ def hint_area(frame):
+  b,g,r=cv2.split(frame[200:243].astype(np.int16))
+  return ((r>180)&(r-g>55)&(g-b>20)).sum()
+ assert has_bar(frames[0]) and not has_bar(frames[-1])
+ hints=[n for n,f in enumerate(frames) if hint_area(f)>140]
+ assert len(hints)>=4 and hints[0]>0 and hints[-1]<len(frames)-5,hints
+ palette=frames[hints[len(hints)//2]]
+ b,g,r=cv2.split(palette[244:278].astype(np.int16))
+ assert ((b>170)&(b-r>70)).sum()>22 and ((g>150)&(g-r>55)).sum()>22
+ assert np.abs(frames[-1].astype(np.int16)-[232,215,193]).max()<30
+ assert cv2.imwrite(str(folder/'toolbar-palette.png'),palette)
+ print({'toolbarOnFirstFrame':True,'paletteHintFrames':len(hints)})
+def check_toolbar_toggle(report):
+ # An opaque, uniform still makes even a leaked selection outline detectable.
+ mp4=report['file']
+ video,=data(mp4)['streams']
+ assert video['codec_name']=='h264' and (video['width'],video['height'])==(512,288),video
+ v=cv2.VideoCapture(mp4)
+ frames=[];runs=[]
+ try:
+  while True:
+   ok,img=v.read()
+   if not ok:break
+   n=len(frames)
+   assert img.shape==(288,512,3),(n,img.shape)
+   dark=(img.max(axis=2)<95).astype(np.uint8)
+   backdrop=np.abs(img.astype(np.int16)-[232,215,193]).max(axis=2)
+   if not dark.any():
+    assert backdrop.max()<30,(n,'residual overlay',backdrop.max())
+    state='off'
+   else:
+    x,y,w,h=cv2.boundingRect(dark)
+    assert 5<=x<=20 and 5<=512-x-w<=20 and 26<=h<=40,(n,x,y,w,h)
+    assert 5<=min(y,288-y-h)<=20,(n,'not docked to a vertical edge',y,h)
+    state='top' if y<144 else 'bottom'
+    assert backdrop[64:-64].max()<30,(n,'unexpected content in center')
+    # Check both ends of the scaled bar: the live dot and the stop button.
+    b,g,r=cv2.split(img[y:y+h,x:x+w].astype(np.int16))
+    orange=(r>160)&(r-g>40)&(g-b>18)
+    assert orange[:,:w//10].sum()>=2 and orange[:,-w//10:].sum()>100,(n,'toolbar end cropped')
+   if not runs or runs[-1][0]!=state:runs.append([state,n,0])
+   runs[-1][2]+=1
+   frames.append(img)
+ finally:
+  v.release()
+ assert len(frames)==report['frames'] and [s for s,_,_ in runs]==['off','top','bottom','off'],runs
+ assert min(count for _,_,count in runs)>=4,runs
+ for name,(_,start,count) in zip(('before','top','bottom','after'),runs):
+  assert cv2.imwrite(str(folder/f'toolbar-toggle-{name}.png'),frames[start+count//2])
+ print({'toolbarToggle':runs,'frames':len(frames)})
 def check_capture_filter():
  relay=load('affinity')
  assert 'error' not in relay,relay.get('error')
@@ -98,6 +163,30 @@ def check_capture_filter():
  v.release()
  assert n==8,n
  print({'verifiedFilteredFrames':n})
+ check_duplex(relay)
+def check_duplex(relay):
+ # Exact synthetic colors before encoding. The remaining worker must advance
+ # by another four frames after its peer has stopped and released its sampler.
+ for order,lanes in relay['duplex'].items():
+  assert lanes['main']==[0x21ac65]*4+[0x1544bd]*4+([0x21ac65]*4 if order=='observerFirst' else []),lanes
+  assert lanes['observer']==[0xff873e]*4+[0x40b7f5]*4+([0xff2222]*4 if order=='mainFirst' else []),lanes
+ assert set(relay['duplex'])=={'observerFirst','mainFirst'}
+ mp4=relay['observerFile']
+ video,=data(mp4)['streams']
+ assert video['codec_name']=='h264' and video['avg_frame_rate']=='30/1',video
+ v=cv2.VideoCapture(mp4)
+ try:
+  # Main toolbar, changed toolbar, then main canvas with its toolbar hidden.
+  for color in [(255,135,62),(64,183,245),(255,34,34)]:
+   for _ in range(4):
+    ok,img=v.read()
+    assert ok and img.shape==(256,256,3)
+    rgb=img[16:-16,16:-16,::-1].astype(np.int16)
+    assert np.abs(rgb-color).max()<32,(color,rgb.mean((0,1)))
+  assert not v.read()[0]
+ finally:
+  v.release()
+ print({'verifiedObserverFrames':12,'survivedBothStopOrders':True})
 def check_sync():
  report=[inspect(tag) for tag in ('sync','sync-sw','sync60')]
  (folder/'measured.json').write_text(json.dumps(report,indent=2))

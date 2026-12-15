@@ -125,7 +125,7 @@ static vector<Peer> peers() {
 // surface is idle: it may be recording, frozen, or have unsaved ink.
 struct CaptureWindows {
     DWORD pid{};
-    HWND canvas{}, tools{};
+    HWND canvas{}, tools{}, observerTools{};
 };
 static CaptureWindows surfaces(const Peer& peer) {
     CaptureWindows windows{peer.pid};
@@ -137,7 +137,11 @@ static CaptureWindows surfaces(const Peer& peer) {
             if (pid != w.pid)
                 return TRUE;
             wchar_t cls[64]{};
-            if (!GetClassNameW(h, cls, 64) || wcscmp(cls, L"CueFrame.InkSurface"))
+            if (!GetClassNameW(h, cls, 64))
+                return TRUE;
+            if (!wcscmp(cls, L"CueFrame.Observer") && GetWindow(h, GW_OWNER))
+                w.observerTools = h;
+            if (wcscmp(cls, L"CueFrame.InkSurface"))
                 return TRUE;
             if (GetWindow(h, GW_OWNER))
                 w.tools = h;
@@ -196,6 +200,13 @@ static json describe(const Peer& p) {
         info["state"] = "unresponsive";
     else if (state > 0 && state < std::size(names))
         info["state"] = names[state];
+    // Report the side capture separately so the primary state and shortcut
+    // routing remain useful while a user demonstrates a recording.
+    if (w.observerTools && p.modern && info["state"] != "unresponsive" &&
+        SendMessageTimeoutW(p.window, InstanceGate::inspect, 1, 0, SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 400,
+                            &state) &&
+        state > 0 && state < std::size(names))
+        info["observer"] = {{"state", names[state]}, {"toolbar", describe(w.observerTools)}};
     info["version"] = std::to_string(p.build >> 48) + "." + std::to_string((p.build >> 32) & 65535) + "." +
                       std::to_string((p.build >> 16) & 65535);
     return info;

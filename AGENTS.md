@@ -9,6 +9,8 @@
 - `src/instance.cpp` 负责跨版本启动互斥和窗口复用。`--cli status` 的 `window` 反映实际窗口状态。`--cli open bubble` 和 `cueframe_open` 的 `view=bubble` 共用找回逻辑。重复打开时，保留已选画面与笔迹，录制中只找回工具条。未确认可见之前不要回报打开成功。`src/controls.cpp` 给 CLI 和 MCP 共用。管理接口只处理用户授权的内容。历史页与 CLI、MCP 共用清理清单和文件版本校验。桌面批量清理只覆盖所有未固定项，不受列表分页影响，保留草稿、固定项和未登记的旧素材。缩略图只按需读取本机文件，及时释放媒体句柄。
 - 截图模式在选区内部双击、Enter 和相机共用同一完成流程。录屏双击准备区开始，停止时等 MP4 封装完成。`src/studio.cpp` 先按保留期保存，再由 `src/clipboard.cpp` 复制。普通完成不弹出预览或保存确认，不向会话传递素材。历史里的“复制”同样不写入路径文本。仅显式“加入当前对话”可交付草稿。
 - `src/recorder.cpp` 统一时间线，`src/audio.cpp` 负责 WASAPI 和试听，`src/media.cpp` 负责 Media Foundation，`src/window_capture.cpp` 只采目标窗口。`src/region_capture.cpp` 只在固定区域的录制流里过滤 CueFrame 自己的工具。禁止在产品窗口设置全局捕获排除，远程用户会看不见仍可点击的控件。
+- 托盘「拍摄 CueFrame」只创建一条独立的旁拍工具条。保持原窗口可操作，旁拍只过滤自身，主录过滤两组控件。共用原生采样线程，各自计时和编码。旁拍复制不切换主窗口、不改面板回执或主录快捷键。用 `--overlay` 验交互和锁屏，`--clipboard` 验素材隔离，`--affinity` 验两种停止顺序与解码前的画面。
+- 普通录制的眼睛开关只影响本次 MP4。采集源继续过滤工具窗口，由 `Timeline` 在标注之后合成工具条的独立画面和提示。保持采集边界不变，禁止把合成结果写回冻结底图、放大镜或 PNG。用 `--overlay` 和 `tests/measure_media.py` 验证开关、拖动和导出画面。
 - `src/plugin.cpp` 的 stdio 服务和 WebView2 共用 `plugin/ui/Index.html`、`view.js`、`style.css` 和 `app.js`。`view.js` 负责控件组装，`app.js` 负责状态与消息。MCP Apps 的 ui/message 必须带 send=false，草稿能力不可用时退回复制。
 - 先变更 CMake 项目版本并构建，再同步 `plugin/plugin.json`。本地市场已指向此仓，提前改清单可能缓存旧二进制。发布升级后从开始菜单启动新版，核实单实例接管。禁止按进程名批量终止，不能打断录制或丢弃用户草稿。
 
@@ -22,6 +24,7 @@
 
 - 使用 G.A.T.E 的公开组件，宿主保留布局、录制专用图形和状态绑定。开关、复选框、分段选择、下拉、输入、提示、对话框优先复用公开实现。不要在宿主覆写组件内部结构或另建平替样式。
 - `plugin/ui/gate.js`、`gate.css`、`src/gate_tokens.h` 和图标是同一次生成的快照。`plugin/assets/gate-source.json` 只记录快照编号和输出哈希。上游输入清单留在本机的 `.deps/gate-build/`。日常编译直接校验，不跟随设计库的未完成改动。刷新前核对设计库当前分支及公开入口，勿修改上游。
+- Web 滑块经 G.A.T.E 公共入口加载随包 Rust WebAssembly，刷新时检查模块哈希。桌面页面只允许 WebAssembly 编译，不放开 JS eval。内嵌面板把数值编辑交给桌面，避免在受限宿主初始化隐藏的滑块。
 - 历史页批量清理用扫帚，单项固定用图钉，单项删除用垃圾桶。通过 `Button` 和 `bindTooltip` 提供辅助名称、悬停和键盘提示。气泡与录制工具条共用 `src/tool_hint.cpp` 在窗外显示提示，不能挡住按钮或抢焦点。
 - 更新快照或调整气泡结构和尺寸时，将 `GATE_ROOT` 设为包含 `index.js`、`index.css` 的控件库目录，再运行以下两条命令。`tools/measure-gate.py` 用测试环境的 Python、Playwright 和 Chrome 离线测量公开 Token 与气泡外框，原生端按屏幕 DPI 换算后取整。私用字体与原始说明留在 `plugin/ui/fonts`，禁止放进便携包或内联 MCP 资源。
 

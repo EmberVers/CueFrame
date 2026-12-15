@@ -99,6 +99,34 @@ struct ClipboardProbe {
         canvas.png(shot);
         const auto pixels = readFile(shot);
         const auto photo = clips() / shot.filename();
+        // The side capture must not consume the existing draft, change its destination,
+        // or return the main UI to the launcher while the user is demonstrating a bug.
+        host.current = shot;
+        auto side = clipName(false);
+        fs::copy_file(shot, side);
+        host.copyObserved(side);
+        verify(clips() / side.filename(), pixels, true);
+        auto take = clipName(true);
+        fs::copy_file(movie, take);
+        host.observed = Result{take};
+        host.endObserver();
+        verify(clips() / take.filename(), readFile(movie), false);
+        busy = true;
+        auto locked = clipName(false);
+        fs::copy_file(shot, locked);
+        bool retained = false;
+        try {
+            host.copyObserved(locked);
+        } catch (const std::exception& e) {
+            retained = string(e.what()).find("历史") != string::npos;
+        }
+        busy = false;
+        verify(clips() / take.filename(), readFile(movie), false);
+        require(retained && lookup(clips() / locked.filename()).life == Life::expiring && !host.observed &&
+                    !host.compact && host.ticket == id && host.current == shot && isDraft(shot) &&
+                    readJson(receipt(id)) == json{{"state", "pending"}} && host.keyMode == Studio::KeyMode::offline,
+                "observer interfered with the main draft, clipboard or panel ticket");
+        doc["observer"] = "PNG and MP4, pending panel, protected draft and busy clipboard";
         host.result = Result{shot};
         host.endCapture();
         require(host.compact && IsWindowVisible(host.hwnd) && !IsIconic(host.hwnd) &&

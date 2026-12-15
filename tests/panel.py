@@ -55,10 +55,21 @@ def panel(page,html):
  });
  </script></body>""")
  for i in range(2):
-  page.evaluate("""([i,html])=>{const f=document.createElement('iframe');f.id='view'+i;f.width=370;f.height=480;f.frameBorder=0;f.srcdoc=html;document.body.appendChild(f)}""",[i,html])
+  page.evaluate("""([i,html])=>{
+    const f=document.createElement('iframe');f.id='view'+i;f.width=370;f.height=480;f.frameBorder=0;
+    // Simulate a host whose additional policy blocks Wasm in its frame.
+    if(i)f.setAttribute('csp',"script-src 'unsafe-inline'");
+    f.srcdoc=html;document.body.appendChild(f)
+  }""",[i,html])
  a=page.frame_locator('#view0');b=page.frame_locator('#view1')
  for f in (a,b):
   expect(f.locator('#micInfo')).to_contain_text('+13')
+  assert not f.locator('[data-gate-kernel-error]').count()
+ # Verify the host restriction is applied, not merely present in the markup.
+ assert not b.locator('body').evaluate("""()=>{
+   try {new WebAssembly.Module(Uint8Array.of(0,97,115,109,1,0,0,0));return true}
+   catch(e){if(e instanceof WebAssembly.CompileError)return false;throw e}
+ }""")
  for f in (a,b):
   assert f.get_by_role('radio').count()==7
   assert f.locator('#compactBtn,#exitBtn').count()==0

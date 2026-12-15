@@ -333,13 +333,16 @@ struct StudioProbe {
         };
         auto checkMenu = [&](const wchar_t* label, bool allowed = true) {
             auto menu = s.trayMenu();
-            wchar_t first[80]{}, last[80]{};
+            wchar_t first[80]{}, observe[80]{}, last[80]{};
             GetMenuStringW(menu, 0, first, 80, MF_BYPOSITION);
-            GetMenuStringW(menu, 2, last, 80, MF_BYPOSITION);
-            bool ok = GetMenuItemCount(menu) == 3 && GetMenuItemID(menu, 0) == UINT(Studio::TrayChoice::toggle) &&
-                      GetMenuItemID(menu, 2) == UINT(Studio::TrayChoice::quit) && wstring(first) == label &&
+            GetMenuStringW(menu, 1, observe, 80, MF_BYPOSITION);
+            GetMenuStringW(menu, 3, last, 80, MF_BYPOSITION);
+            bool ok = GetMenuItemCount(menu) == 4 && GetMenuItemID(menu, 0) == UINT(Studio::TrayChoice::toggle) &&
+                      GetMenuItemID(menu, 1) == UINT(Studio::TrayChoice::observe) &&
+                      wstring(observe) == L"拍摄 CueFrame" &&
+                      GetMenuItemID(menu, 3) == UINT(Studio::TrayChoice::quit) && wstring(first) == label &&
                       wstring(last) == L"退出 CueFrame" &&
-                      ((GetMenuState(menu, 2, MF_BYPOSITION) & MF_GRAYED) == 0) == allowed;
+                      ((GetMenuState(menu, 3, MF_BYPOSITION) & MF_GRAYED) == 0) == allowed;
             DestroyMenu(menu);
             require(ok, "tray menu lost the only exit or offered hiding the bubble");
         };
@@ -438,6 +441,22 @@ struct StudioProbe {
             s,
             LR"([getComputedStyle(document.body).getPropertyValue('--signal'),document.querySelectorAll('#home [role=radio]').length,document.querySelectorAll('[role=combobox]').length])");
         require(doc["gate"][0] == "#ff873e" && doc["gate"][1] == 7 && doc["gate"][2] == 3, "Gate controls missing");
+        doc["gateEditors"] = script(s, LR"((()=>{
+            const slider=document.querySelector('#gain [role=slider]');
+            if(!slider || document.querySelector('[data-gate-kernel-error]'))return false;
+            const read=()=>Number(slider.getAttribute('aria-valuenow'));
+            const initial=read(), step=initial===30?-1:1;
+            const move=d=>slider.dispatchEvent(new KeyboardEvent('keydown',
+                {key:d>0?'ArrowRight':'ArrowLeft',bubbles:true,cancelable:true}));
+            move(step);
+            const changed=read();
+            move(-step);
+            return [initial,changed,read()];
+        })())");
+        auto& values = doc["gateEditors"];
+        require(values.is_array() && values.size() == 3 && values[0] == values[2] &&
+                    abs(values[0].get<int>() - values[1].get<int>()) == 1,
+                "WebView2 Gate gain slider is inert");
         require(script(s, LR"(document.querySelectorAll('#prefTabs [aria-label=快捷键]').length===1 &&
                  document.querySelectorAll('#home [aria-label*=快捷键], #home [title*=快捷键]').length===0 &&
                  !document.querySelector('#prefTabs [aria-label=快捷键]').getClientRects().length)") == true,

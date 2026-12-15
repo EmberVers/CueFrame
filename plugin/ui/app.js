@@ -56,8 +56,12 @@
     choices('录制帧率','fps',[15,30,45,60].map(n=>[n,String(n)]));
     choices('画质','quality',[[0,'节省空间'],[1,'均衡'],[2,'高清']]);
     choices('最长边','maxEdge',[[1280,'1280 px'],[1920,'1920 px'],[2560,'2560 px'],[0,'原始尺寸优先']],Gate.ComboBox);
-    for(const [key,label,max,unit] of [['gain','麦克风增益',30,' dB'],['systemVolume','系统音量',100,'%']]){
-      mount(key,Gate.Slider({label,key,value:settings[key],min:0,max,step:1,unit,onChange:v=>changed(key,v)}));
+    // The embedded panel opens settings in the desktop app. Its host may
+    // prohibit WebAssembly, so don't initialize unused numeric editors there.
+    if(!embedded){
+      for(const [key,label,max,unit] of [['gain','麦克风增益',30,' dB'],['systemVolume','系统音量',100,'%']]){
+        mount(key,Gate.Slider({label,key,value:settings[key],min:0,max,step:1,unit,onChange:v=>changed(key,v)}));
+      }
     }
     mount('days',Gate.ComboBox({label:'自动清理',value:days,searchable:false,
       options:[1,3,7,14,30,90].map(value=>({value,label:value+' 天后'})),onChange:n=>post('days',{days:n})}));

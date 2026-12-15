@@ -416,6 +416,156 @@ inline void checkSurfaceExclusion(json& doc) {
                 "filter affected the external feed");
         doc["privateFilter"] = true;
     }
+    // Two recording workers share one desktop. The observer sees the main UI,
+    // the main recording sees neither UI, and closing either sampler must leave
+    // the other's filter and Magnification runtime intact.
+    auto observerFile = executable().parent_path() / L"check" / (wide(token()) + L".mp4");
+    doc["observerFile"] = utf8(observerFile.native());
+    for (bool observerStopsFirst : {true, false}) {
+        Owned observer{make(nullptr), nullptr};
+        require(observer.root, "no observer canvas");
+        observer.cover = make(observer.root);
+        require(observer.cover, "no observer toolbar");
+        HWND hint = make(observer.cover);
+        require(hint, "no observer hint");
+        show(observer.root);
+        paint(observer.root, RGB(224, 16, 177));
+        show(observer.cover);
+        const std::array<HWND, 6> tools{pair.cover, toolbar, tip, observer.root, observer.cover, hint};
+        auto covers = [&](HWND h) {
+            RECT r{};
+            DWORD pid{};
+            return GetWindowThreadProcessId(h, &pid) && pid == GetCurrentProcessId() && IsWindowVisible(h) &&
+                   GetWindowRect(h, &r) && r.left <= region.left && r.top <= region.top && r.right >= region.right &&
+                   r.bottom >= region.bottom;
+        };
+        struct Lane {
+            std::atomic<int> stage{-1};
+            std::atomic<bool> done{false};
+            string error;
+            vector<uint32_t> samples;
+        } mainLane, observerLane;
+        std::atomic<int> requested{0};
+        auto run = [&](std::stop_token stop, bool observing) {
+            auto& lane = observing ? observerLane : mainLane;
+            auto hr = RoInitialize(RO_INIT_MULTITHREADED);
+            try {
+                check(hr, "duplex worker startup failed");
+                RegionCapture capture(region, std::span<const HWND>(tools).subspan(observing ? 3 : 0));
+                Surface result, scaled(256, 256);
+                Settings settings;
+                settings.mic = settings.system = settings.cursor = false;
+                settings.fps = 30;
+                Report report;
+                Monitor meter;
+                std::optional<Timeline> movie;
+                if (observing && !observerStopsFirst)
+                    movie.emplace(settings, observerFile, 256, 256, nullptr, nullptr, report, meter, false);
+                lane.stage = 0;
+                const auto start = now();
+                for (int stage = 1; stage <= 3; ++stage) {
+                    while (requested < stage && !stop.stop_requested())
+                        Sleep(1);
+                    if (stop.stop_requested())
+                        break;
+                    const auto expected = observing ? (stage == 1   ? 0xff873eu
+                                                       : stage == 2 ? 0x40b7f5u
+                                                                    : 0xff2222u)
+                                                    : (stage == 2 ? 0x1544bdu : 0x21ac65u);
+                    for (int i = 0; i < 4; ++i) {
+                        const bool onlyMain = stage == 3 && !observing;
+                        require(covers(pair.root) && covers(pair.cover) &&
+                                    (onlyMain || (covers(observer.root) && covers(observer.cover))) &&
+                                    (stage == 3 && observing ? !IsWindowVisible(toolbar) : covers(toolbar)) &&
+                                    ownsPatch(onlyMain ? toolbar : observer.cover),
+                                "duplex fixture occluded or moved");
+                        capture.read(result);
+                        require(result.w == 8 && result.h == 8 &&
+                                    std::all_of(result.pixels, result.pixels + 64,
+                                                [expected](uint32_t px) { return (px & 0xffffff) == expected; }),
+                                observing ? "observer missed main UI or included itself"
+                                          : "tool leaked into main take");
+                        if (movie) {
+                            scaled.fit(result);
+                            movie->write(start + Tick(lane.samples.size()) * second / settings.fps, scaled, {});
+                        }
+                        lane.samples.push_back(result.pixels[27] & 0xffffff);
+                    }
+                    lane.stage = stage;
+                }
+                if (movie)
+                    movie->finish();
+            } catch (const std::exception& e) {
+                lane.error = string(observing ? "observer" : "main") + " at stage " +
+                             std::to_string(requested.load()) + ": " + e.what();
+            }
+            if (SUCCEEDED(hr))
+                RoUninitialize();
+            lane.done = true;
+        };
+        auto wait = [&](auto ready) {
+            const auto deadline = now() + second * 10;
+            for (;;) {
+                const bool complete = ready();
+                for (auto lane : {&mainLane, &observerLane})
+                    if (lane->done && !lane->error.empty())
+                        throw std::runtime_error(lane->error);
+                if (complete)
+                    return;
+                require(now() < deadline, "duplex capture timed out");
+                MSG m{};
+                while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE))
+                    DispatchMessageW(&m);
+                Sleep(1);
+            }
+        };
+        std::jthread outer(run, true);
+        wait([&] { return observerLane.stage == 0; });
+        std::jthread inner(run, false);
+        wait([&] { return mainLane.stage == 0; });
+        for (int stage = 1; stage <= 3; ++stage) {
+            if (stage == 3) {
+                (observerStopsFirst ? outer : inner).request_stop();
+                wait([&] { return (observerStopsFirst ? observerLane : mainLane).done.load(); });
+            }
+            paint(pair.root, stage == 2 ? RGB(21, 68, 189) : RGB(33, 172, 101));
+            if (stage == 3 && !observerStopsFirst)
+                ShowWindow(toolbar, SW_HIDE);
+            else
+                paint(toolbar, stage == 2 ? RGB(64, 183, 245) : RGB(255, 135, 62));
+            if (stage == 3 && observerStopsFirst) {
+                DestroyWindow(std::exchange(observer.cover, nullptr));
+                DestroyWindow(std::exchange(observer.root, nullptr));
+                awaitTile("observerClosed", toolbar, 0xff873e);
+            } else {
+                // Present a distinct uppermost swatch after repainting both underlying layers.
+                paint(observer.cover, RGB(124, 48, 100 + stage));
+                awaitTile("observer", observer.cover, 0x7c3064u + stage);
+            }
+            if (stage == 1) {
+                // A standalone camera click reads on behalf of the UI thread.
+                // Its transient sampler must not tear down either recording.
+                RegionCapture camera(region, std::span<const HWND>(tools).subspan(3));
+                Surface still;
+                require(ownsPatch(observer.cover) && covers(toolbar), "camera fixture occluded");
+                camera.read(still);
+                require(still.w == 8 && still.h == 8 &&
+                            std::all_of(still.pixels, still.pixels + 64,
+                                        [](uint32_t v) { return (v & 0xffffff) == 0xff873e; }),
+                        "camera could not see the main toolbar through its own controls");
+                doc["camera"] = true;
+            }
+            requested = stage;
+            wait([&] {
+                return stage == 3 ? (mainLane.done && observerLane.done)
+                                  : (mainLane.stage == stage && observerLane.stage == stage);
+            });
+        }
+        outer.join();
+        inner.join();
+        doc["duplex"][observerStopsFirst ? "observerFirst" : "mainFirst"] = {{"main", mainLane.samples},
+                                                                             {"observer", observerLane.samples}};
+    }
     DestroyWindow(toolbar);
     paint(pair.root, RGB(33, 172, 101));
     awaitTile("unfiltered", pair.cover, 0xff2222);

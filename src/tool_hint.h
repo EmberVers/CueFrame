@@ -15,6 +15,7 @@ class ToolHint {
     ToolHint(const ToolHint&) = delete;
     ToolHint& operator=(const ToolHint&) = delete;
     HWND handle() const { return window; }
+    const Surface& bitmap() const { return image; }
     void attach(HWND parent);
     void show(wstring label, RECT strip, int center);
     void hide();

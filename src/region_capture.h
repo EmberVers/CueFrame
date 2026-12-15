@@ -2,7 +2,7 @@
 #include "surface.h"
 namespace cf {
 // Filter only this recording's UI, never another desktop viewer's feed.
-// Construct and read on the same capture worker. No visible magnifier.
+// Independent callers share one thread for the native sampler callbacks.
 class RegionCapture {
     struct Impl;
     std::unique_ptr<Impl> impl;

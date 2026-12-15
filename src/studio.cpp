@@ -10,6 +10,7 @@ namespace cf {
 using Microsoft::WRL::Callback;
 static constexpr UINT packet = WM_APP + 26, completed = WM_APP + 27, exitNow = WM_APP + 28;
 static constexpr UINT refreshMessage = WM_APP + 29, restoreBubble = WM_APP + 37;
+static constexpr UINT observerDone = WM_APP + 38;
 #ifdef CUEFRAME_CHECKS
 static constexpr auto keyMarker = L"CueFrame.Test.Keys.1";
 #else
@@ -172,10 +173,15 @@ std::unique_ptr<Overlay> Studio::makeOverlay() {
     // missing/mismatched glyphs on repeated captures. Load once per studio.
     if (!captureFonts)
         captureFonts.emplace();
-    return std::make_unique<Overlay>(*captureFonts);
+    auto picker = std::make_unique<Overlay>(*captureFonts);
+#ifdef CUEFRAME_CHECKS
+    if (seedPicker)
+        seedPicker(*picker);
+#endif
+    return picker;
 }
 void Studio::start(bool record) {
-    if (overlay)
+    if (overlay || (observer && observer->selecting()))
         return;
     if (waitingAck || isDraft(current))
         return;
@@ -187,8 +193,11 @@ void Studio::start(bool record) {
     ShowWindow(hwnd, SW_HIDE);
     if (controller)
         controller->put_IsVisible(FALSE);
+    if (observer)
+        observer->showObserver(false);
     try {
         overlay = makeOverlay();
+        overlay->excludeObserver(observer.get());
         overlay->begin(record, config, [this](Result r) {
             result = std::move(r);
             PostMessageW(hwnd, completed, 0, 0);
@@ -196,6 +205,58 @@ void Studio::start(bool record) {
     } catch (const std::exception& e) {
         result = Result{{}, e.what()};
         PostMessageW(hwnd, completed, 0, 0);
+    }
+    if (observer)
+        observer->showObserver(true, overlay.get());
+}
+void Studio::startObserver() {
+    if (observer || !webReady || !canSwitch() || updateProcess)
+        return;
+    bubbleTip.reset();
+    auto picker = makeOverlay();
+    picker->observe(
+        hwnd, config, [this](const fs::path& path) { copyObserved(path); },
+        [this](Result r) {
+            observed = std::move(r);
+            PostMessageW(hwnd, observerDone, 0, 0);
+        });
+    observer = std::move(picker);
+}
+void Studio::copyObserved(const fs::path& file) {
+    // This side channel never resolves an open panel, consumes its draft,
+    // collapses the launcher or changes which shortcuts the user is testing.
+    auto saved = keep(file, false);
+    send({{"event", "historyChanged"}});
+    try {
+        clipboard.copy(hwnd, saved);
+    } catch (const std::exception&) {
+        throw std::runtime_error("复制失败，旁拍已保存到历史");
+    }
+}
+void Studio::endObserver() {
+    if (!observed)
+        return;
+    if (overlay)
+        overlay->excludeObserver(nullptr);
+    observer.reset();
+    auto r = std::move(*observed);
+    observed.reset();
+    if (!r.path.empty()) {
+        try {
+            copyObserved(r.path);
+        } catch (const std::exception& e) {
+            r.error = e.what();
+        }
+    }
+    if (!r.error.empty()) {
+        NOTIFYICONDATAW n{sizeof(n)};
+        n.hWnd = hwnd;
+        n.uID = InstanceGate::trayId;
+        n.uFlags = NIF_INFO;
+        n.dwInfoFlags = NIIF_WARNING | NIIF_NOSOUND;
+        wcscpy_s(n.szInfoTitle, L"CueFrame · 旁拍");
+        wcsncpy_s(n.szInfo, wide(r.error).c_str(), _TRUNCATE);
+        Shell_NotifyIconW(NIM_MODIFY, &n);
     }
 }
 void Studio::display(const fs::path& p, json info) {
@@ -243,6 +304,8 @@ void Studio::completeCopy() {
 }
 void Studio::endCapture() {
     overlay.reset();
+    if (observer)
+        observer->showObserver(true);
     bool recorded = result && !result->path.empty();
     if (recorded) {
         try {
@@ -685,6 +748,17 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     case InstanceGate::inspect:
+        if (wp == 1) {
+            if (!observer || !observer->running())
+                return InstanceGate::unknown;
+            if (observer->selecting())
+                return InstanceGate::selecting;
+            if (observer->watching())
+                return InstanceGate::selectionReady;
+            if (observer->saving())
+                return InstanceGate::saving;
+            return observer->paused() ? InstanceGate::paused : InstanceGate::recording;
+        }
         if (overlay) {
             if (overlay->parked())
                 return InstanceGate::reviewing;
@@ -744,7 +818,7 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         if (closing)
             return 1;
-        if (!canSwitch())
+        if (observer || !canSwitch())
             return 2;
         closing = true;
         PostMessageW(hwnd, exitNow, 0, 0);
@@ -755,6 +829,8 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
             audition.finish();
             if (overlay)
                 overlay->pauseForLock();
+            if (observer)
+                observer->pauseForLock();
         }
         return 0;
     case WM_DPICHANGED: {
@@ -868,6 +944,9 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
     case completed:
         endCapture();
         return 0;
+    case observerDone:
+        endObserver();
+        return 0;
     case WM_CLOSE:
         collapse(true, true);
         return 0;
@@ -889,8 +968,8 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 bool Studio::canSwitch() const {
-    return !closing && !overlay && !fullscreen && !waitingAck && !testing && !confirming && !isDraft(current) &&
-           keyMode != KeyMode::editing;
+    return !closing && !overlay && !(observer && observer->selecting()) && !fullscreen && !waitingAck && !testing &&
+           !confirming && !isDraft(current) && keyMode != KeyMode::editing;
 }
 void Studio::revealLauncher(bool asBubble) {
     if (!webReady) {
@@ -1078,7 +1157,7 @@ void Studio::fitFrame() {
     }
 }
 void Studio::quitFromTray() {
-    if (closing || overlay || waitingAck || confirming)
+    if (closing || overlay || observer || waitingAck || confirming)
         return;
     if (isDraft(current)) {
         revealLauncher(false);

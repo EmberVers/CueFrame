@@ -45,9 +45,15 @@ HMENU Studio::trayMenu() const {
     HMENU menu = CreatePopupMenu();
     if (menu) {
         AppendMenuW(menu, MF_STRING, UINT(TrayChoice::toggle), compact ? L"打开 CueFrame" : L"收起为气泡");
+        AppendMenuW(menu,
+                    MF_STRING | ((!observer && (!webReady || !canSwitch() || updateProcess)) ||
+                                         (observer && observer->saving())
+                                     ? MF_GRAYED
+                                     : 0),
+                    UINT(TrayChoice::observe), observer ? L"结束旁拍" : L"拍摄 CueFrame");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu, MF_STRING | ((confirming || waitingAck) ? MF_GRAYED : 0), UINT(TrayChoice::quit),
-                    L"退出 CueFrame");
+        AppendMenuW(menu, MF_STRING | ((confirming || waitingAck || observer) ? MF_GRAYED : 0),
+                    UINT(TrayChoice::quit), L"退出 CueFrame");
     }
     return menu;
 }
@@ -57,6 +63,12 @@ void Studio::trayChoice(TrayChoice choice) {
     switch (choice) {
     case TrayChoice::toggle:
         revealLauncher(!compact);
+        break;
+    case TrayChoice::observe:
+        if (observer)
+            observer->requestClose();
+        else
+            startObserver();
         break;
     case TrayChoice::quit:
         quitFromTray();
@@ -83,7 +95,10 @@ void Studio::trayAction(WPARAM wp, LPARAM lp) {
         return;
     // A system popup during a recording would appear in the output.
     if (overlay) {
-        activate("");
+        if (observer)
+            observer->showObserver(true, overlay.get());
+        else
+            activate("");
         return;
     }
     HMENU menu = trayMenu();

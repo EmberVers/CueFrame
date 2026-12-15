@@ -15,24 +15,15 @@ const esbuild = require('esbuild')
 const sharp = require('sharp')
 if(sharp.versions.sharp!=='0.34.5') throw Error('Use sharp@0.34.5 in .deps/gate-build')
 if(esbuild.version!=='0.27.3') throw Error('Use esbuild@0.27.3 in .deps/gate-build')
-const ui = path.join(root, 'plugin/ui')
 const digest = x => createHash('sha256').update(x).digest('hex')
 const read = file => fs.readFileSync(path.join(gate,file),'utf8')
 const write = (file,data) => fs.writeFileSync(path.join(root,file),data)
 const components = ['Button','ToolBar','SegmentedControl','Switch','Checkbox','ComboBox','Slider',
   'ShortcutInput','Dialog','Toast','bindTooltip','hintOverflow','icon','Popover','tokenPixels']
 const tokens = read('tokens.css')
-const fonts = [...tokens.matchAll(/@font-face\s*\{[^}]*\}/g)].map(m=>m[0])
-if(fonts.length!==4) throw Error('Check the current font manifest')
-const toLocal = face => face.replace(/url\("fonts\/([^"]+?)\.woff2"\)\s*format\("woff2"\)/,
-  (_,name)=>'local("'+name.replace('-', ' ')+'"),local("'+name+'")')
 const assets = {
   name:'gate-offline',
   setup(b) {
-    b.onLoad({filter:/[\\/]tokens\.css$/}, x=>({
-      loader:'css', contents:tokens.replace(/@font-face\s*\{[^}]*\}/g,toLocal),
-      resolveDir:path.dirname(x.path)
-    }))
     b.onLoad({filter:/[\\/]icons\.js$/}, x=>{
       const svg='data:image/svg+xml;base64,'+fs.readFileSync(path.join(gate,'assets/brand/gate-mark.svg')).toString('base64')
       const contents=read('icons.js').replace(/new URL\(['"]\.\/assets\/brand\/gate-mark\.svg['"],\s*import\.meta\.url\)\.href/g,JSON.stringify(svg))
@@ -59,14 +50,17 @@ for(const [name,chunk] of [['gate.js',js],['gate.css',css]]) {
   runtime[name]=data
   output[name]=digest(data)
 }
-// Fonts and their original notices stay together on the development machine.
-// The portable zip and the self-contained Codex resource only resolve local fonts.
-const dest=path.join(ui,'fonts')
-fs.mkdirSync(dest,{recursive:true})
-for(const name of [...fonts.map(x=>x.match(/fonts\/([^"]+\.woff2)/)[1]),'MiSans-License.pdf','Radomir Tinkov Free Font EULA .pdf']){
-  fs.copyFileSync(path.join(gate,'fonts',name),path.join(dest,name))
-}
-fs.writeFileSync(path.join(dest,'index.css'),fonts.join('\n').replaceAll('url("fonts/','url("./')+'\n')
+// Gate ships the Rust kernel as a JS module. Keep the exact bytes in the
+// offline bundle, without writing a separate .wasm or requiring cargo.
+const kernel=read('number-wasm.js')
+const payload=kernel.match(/export default '([A-Za-z0-9+/=]+)'/)?.[1]
+if(!payload || digest(Buffer.from(payload,'base64'))!==kernel.match(/WASM SHA-256 ([a-f0-9]{64})/)?.[1]
+   || !runtime['gate.js'].includes(payload)) throw Error('Missing or mismatched Gate WebAssembly kernel')
+// The optional desktop font pack is separate. Don't touch it when refreshing
+// Gate, and never embed font files in the portable bundle or the MCP resource.
+const fonts=runtime['gate.css'].match(/@font-face\s*\{[^}]*\}/gi) || []
+if(!fonts.length || fonts.some(face=>!face.includes('local(') || /url\s*\(/i.test(face)))
+  throw Error('Expected local-only Gate font faces')
 const value = name => {
   const raw=tokens.match(new RegExp('--'+name+':\\s*([^;]+)'))?.[1]?.trim()
   if(!raw)throw Error('Missing Gate token '+name)

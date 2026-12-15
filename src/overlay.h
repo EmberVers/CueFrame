@@ -28,10 +28,14 @@ class Overlay {
     explicit Overlay(CaptureType& fonts) : type(fonts) {}
     ~Overlay();
     void begin(bool video, Settings s, std::function<void(Result)> cb);
+    void observe(HWND subject, Settings s, std::function<void(const fs::path&)> copy, std::function<void(Result)> cb);
+    void showObserver(bool visible, const Overlay* primary = nullptr);
+    void excludeObserver(const Overlay* other);
     void requestClose();
     void pauseForLock();
     bool running() const { return rootWnd != nullptr; }
     bool selecting() const { return view == View::selection; }
+    bool watching() const { return view == View::watching; }
     bool ready() const { return view == View::ready && !closing; }
     bool saving() const { return view == View::saving; }
     bool paused() const { return scene.paused; }
@@ -42,7 +46,7 @@ class Overlay {
 
   private:
     friend struct Harness;
-    enum class View { selection, ready, recording, saving };
+    enum class View { selection, ready, watching, recording, saving };
     enum class Cmd {
         grip,
         level,
@@ -57,6 +61,7 @@ class Overlay {
         chooseColor,
         undo,
         erase,
+        includeBar,
         freeze,
         pause,
         stop,
@@ -87,6 +92,15 @@ class Overlay {
     std::function<void(Result)> done;
     View view = View::selection;
     HWND rootWnd = nullptr, bar = nullptr;
+    // The observer never owns the real launcher's shortcuts, selection or panel ticket.
+    HWND subject = nullptr, subjectBar = nullptr;
+    std::function<void(const fs::path&)> copyShot;
+    bool shotKey = false;
+    void watch();
+    void snapshot();
+    void readObservedFrame(Surface& frame);
+    void raiseObserver();
+    std::array<HWND, 3> surfaces() const { return {rootWnd, bar, tip.handle()}; }
     ToolHint tip;
     Surface sheet, selection, layer, strip, preview;
     SelectionShade shade;
@@ -96,6 +110,9 @@ class Overlay {
     vector<Item> items;
     vector<int> dividers;
     bool paletteOpen = false;
+    bool includeToolbar = false;
+    std::array<std::shared_ptr<ToolbarFrame>, 3> toolbarFrames;
+    void publishToolbar();
     // In the prepared selection a click can still become a double click. Keep
     // it out of the ink history until a drag, another action or the timeout.
     struct Tap {

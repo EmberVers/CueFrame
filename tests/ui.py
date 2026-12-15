@@ -203,14 +203,24 @@ def updates(page):
 
 def gate_settings(page):
     page.add_init_script("""
+    // Observe the real module and its memory without replacing any export.
+    window.kernels=[];
+    WebAssembly.Instance=new Proxy(WebAssembly.Instance,{construct(target,args){
+      const instance=Reflect.construct(target,args);
+      if(instance.exports.gate_abi)kernels.push(instance.exports);
+      return instance;
+    }});
+    window.kernelState=async()=>Array.from(new Uint8Array(
+      await crypto.subtle.digest('SHA-256',kernels[0].memory.buffer)));
     window.messages=[];window.chrome||={};
     window.chrome.webview={
       addEventListener:(_,fn)=>{window.recv=data=>fn({data})},
-      postMessage:j=>{messages.push(j);if(j.action==='ready')recv({
+      postMessage:j=>{messages.push(structuredClone(j));if(j.action==='ready')recv({
         event:'init',settings:{},devices:[{id:'test',name:'测试麦克风'},{id:'speaker',name:'USB Device'}],mode:'home'
       })}
     }""")
     page.goto(url)
+    assert page.evaluate("kernels.length===1 && kernels[0].gate_abi()===1 && typeof kernels[0].send==='function'")
     def switch_edge(key):
         box=page.locator('input[data-key='+key+']').bounding_box()
         assert box and box['height']>0
@@ -250,7 +260,22 @@ def gate_settings(page):
     assert edge==switch_edge('enhance')
     page.locator('label[for=enhance]').click()
     assert writes()[-1]['enhance']==False
-    page.locator('#systemVolume [role=slider]').press('End')
+    volume=page.locator('#systemVolume [role=slider]')
+    track=volume.bounding_box()
+    y=track['y']+track['height']/2
+    before=writes()
+    idle=page.evaluate('kernelState()')
+    page.mouse.move(track['x']+track['width']*.36,y)
+    page.mouse.down()
+    page.mouse.move(track['x']+track['width']*.8,y,steps=4)
+    preview=int(volume.get_attribute('aria-valuenow'))
+    assert 78<=preview<=82 and writes()==before
+    dragging=page.evaluate('kernelState()')
+    assert dragging!=idle
+    page.mouse.up()
+    assert page.evaluate('kernelState()')!=dragging
+    assert writes()==before+[dict(before[-1],systemVolume=preview)]
+    volume.press('End')
     assert writes()[-1]['systemVolume']==100
     fits()
     page.get_by_role('radio',name='录制',exact=True).click()

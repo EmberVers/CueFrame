@@ -195,6 +195,30 @@ struct Harness {
             SendMessageW(picker.bar, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(p.x, p.y));
             SendMessageW(picker.bar, WM_LBUTTONUP, 0, MAKELPARAM(p.x, p.y));
         };
+        auto checkBarSwitch = [](Overlay& picker, bool enabled = false) {
+            using Cmd = Overlay::Cmd;
+            auto isSwitch = [](const auto& item) { return item.id == Cmd::includeBar; };
+            const auto count = std::count_if(picker.items.begin(), picker.items.end(), isSwitch);
+            if (picker.subject || (picker.ready() && !picker.wantVideo)) {
+                require(count == 0, "toolbar capture offered on a screenshot or observer");
+                return;
+            }
+            require(count == 1, "missing or duplicate toolbar capture switch");
+            auto item = std::find_if(picker.items.begin(), picker.items.end(), isSwitch);
+            require(item + 1 != picker.items.end() && (item + 1)->id == Cmd::freeze && item->text.empty() &&
+                        picker.tooltip(*item) == (enabled ? L"不录入工具栏" : L"录入工具栏"),
+                    "toolbar capture icon or tooltip incorrect");
+            GdiFlush();
+            int warm = 0;
+            const auto box = item->box;
+            for (int y = box.top; y < box.bottom; ++y)
+                for (int x = box.left; x < box.right; ++x) {
+                    auto pixel = picker.strip.pixels[y * picker.strip.w + x];
+                    int red = (pixel >> 16) & 255, green = (pixel >> 8) & 255, blue = pixel & 255;
+                    warm += red > 150 && red - green > 45 && green - blue > 20;
+                }
+            require((warm >= 3) == enabled, "toolbar switch color disagrees with its action");
+        };
         auto colors = [&](Overlay& picker, const wchar_t* filename) {
             using Cmd = Overlay::Cmd;
             const auto active = picker.scene.ink.active;
@@ -240,7 +264,9 @@ struct Harness {
             SendMessageW(picker.rootWnd, WM_LBUTTONDOWN, MK_LBUTTON, point(from));
             SendMessageW(picker.rootWnd, WM_MOUSEMOVE, MK_LBUTTON, point(to));
             SendMessageW(picker.rootWnd, WM_LBUTTONUP, 0, point(to));
-            require(picker.ready() && GetCapture() != picker.rootWnd, "release did not confirm the selection");
+            require((picker.subject ? picker.view == Overlay::View::watching : picker.ready()) &&
+                        GetCapture() != picker.rootWnd,
+                    "release did not confirm the selection");
         };
         // Text can disappear independently of the button and its hit box.
         auto checkNumbers = [](Overlay& picker) {
@@ -310,6 +336,7 @@ struct Harness {
             require(actual == signal, "WM_PAINT missed the handle");
             if (picker.noticeUntil <= now()) {
                 checkNumbers(picker);
+                checkBarSwitch(picker);
                 auto cmd = picker.wantVideo ? Overlay::Cmd::record : Overlay::Cmd::png;
                 auto button = std::find_if(picker.items.begin(), picker.items.end(),
                                            [&](auto& item) { return item.id == cmd; });
@@ -321,6 +348,153 @@ struct Harness {
                 require(actual == signal, "WM_PAINT missed the primary button");
             }
         };
+        {
+            using Cmd = Overlay::Cmd;
+            owner.config = c;
+            owner.seedPicker = [](Overlay& overlay) {
+                overlay.sheet.resize(width(desktop()), height(desktop()));
+                std::fill_n(overlay.sheet.pixels, overlay.sheet.w * overlay.sheet.h, 0xff192854);
+            };
+            owner.collapse(true);
+            owner.trayChoice(Studio::TrayChoice::observe);
+            auto observerState = [&] { return SendMessageW(host, InstanceGate::inspect, 1, 0); };
+            require(owner.observer && owner.observer->selecting() && !owner.canSwitch() && visibleBubble() &&
+                        observerState() == InstanceGate::selecting,
+                    "observer picker hid the app or permitted nested selection");
+            auto& watcher = *owner.observer;
+            watcher.type.wait();
+            select(watcher, {45, 60}, {979, 609});
+            checkBarSwitch(watcher);
+            require(!watcher.scene.window && !watcher.scene.still && !watcher.shade.handle() && !watcher.recorder &&
+                        !watcher.sheet.dc && IsWindowVisible(watcher.bar) &&
+                        (GetWindowLongPtrW(watcher.rootWnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT) &&
+                        (GetWindowLongPtrW(watcher.bar, GWL_EXSTYLE) & WS_EX_NOACTIVATE) && owner.canSwitch() &&
+                        !owner.safeToRestart() && visibleBubble(),
+                    "observer did not allow live interaction with the original app");
+            require(SendMessageW(host, InstanceGate::retire, 0, 0) == 2, "upgrade interrupted observer");
+            owner.quitFromTray();
+            owner.startObserver();
+            require(!owner.closing && &watcher == owner.observer.get(), "observer replaced by a second observer");
+            click(watcher, Cmd::microphone);
+            click(watcher, Cmd::systemSound);
+            require(watcher.config.mic && watcher.config.system && !owner.config.mic && !owner.config.system,
+                    "observer changed default audio settings");
+            watcher.strip.png(dir / L"observer.png");
+            click(watcher, Cmd::microphone);
+            click(watcher, Cmd::systemSound);
+            owner.start(false);
+            require(owner.overlay && owner.overlay->selecting() && IsWindowVisible(watcher.bar) &&
+                        state() == InstanceGate::selecting && observerState() == InstanceGate::selectionReady,
+                    "could not use main picker under observer");
+            auto& primary = *owner.overlay;
+            select(primary, {160, 136}, {521, 348});
+            visibleReady(primary);
+            watcher.raiseObserver();
+            require(IsWindowVisible(watcher.bar) && primary.scene.controls[3] == watcher.rootWnd &&
+                        primary.scene.controls[4] == watcher.bar && primary.scene.controls[5] == watcher.tip.handle(),
+                    "observer controls not isolated from main picker");
+            // The private desktop has no display stream. Use the real rendered primary
+            // toolbar as the frozen test image. Live filtering is verified by --affinity.
+            watcher.frozenStart = true;
+            watcher.scene.still = std::make_shared<Surface>();
+            watcher.scene.still->copy(primary.strip);
+            fs::path captured;
+            watcher.copyShot = [&](const fs::path& shot) { captured = shot; };
+            click(watcher, Cmd::record);
+            require(watcher.recorder && !watcher.config.mic && !watcher.config.system &&
+                        std::none_of(watcher.keys.begin(), watcher.keys.end(), [](bool key) { return key; }),
+                    "observer stole main hotkeys or audio");
+            auto until = now() + second * 8;
+            while (!watcher.recorder->meter.ready && !watcher.recorder->meter.finished && now() < until)
+                Sleep(5);
+            require(watcher.recorder->meter.ready && observerState() == InstanceGate::recording &&
+                        state() == InstanceGate::selectionReady,
+                    "synthetic observer recording did not start");
+            {
+                std::lock_guard guard(watcher.scene.lock);
+                watcher.scene.latest = watcher.scene.still;
+            }
+            watcher.paintBar();
+            checkBarSwitch(watcher);
+            watcher.strip.png(dir / L"observing.png");
+            click(watcher, Cmd::png);
+            primary.strip.png(dir / L"observed-source.png");
+            require(isDraft(captured) && readFile(captured) == readFile(dir / L"observed-source.png"),
+                    "the observer camera missed the original toolbar");
+            discard(captured);
+            SendMessageW(host, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, 0);
+            require(watcher.paused() && primary.ready() && observerState() == InstanceGate::paused,
+                    "session lock failed to pause observer");
+            click(watcher, Cmd::pause);
+            require(!watcher.paused(), "observer did not resume");
+            click(watcher, Cmd::stop);
+            until = now() + second * 8;
+            while (!owner.observed && now() < until) {
+                watcher.track();
+                Sleep(5);
+            }
+            require(owner.observed && owner.observed->error.empty() && isDraft(owner.observed->path) &&
+                        !watcher.running() && primary.ready() && !owner.result,
+                    "observer stop changed the main selection");
+            doc["observer"] = owner.observed->detail;
+            // Never send the fixture to the desktop clipboard.
+            discard(owner.observed->path);
+            owner.observed->path.clear();
+            owner.endObserver();
+            require(!owner.observer && !primary.scene.controls[3] && !primary.scene.controls[4] &&
+                        !primary.scene.controls[5],
+                    "closed observer stayed in filter list");
+            click(primary, Cmd::close);
+            MSG pending{};
+            while (PeekMessageW(&pending, host, WM_APP, 0xbfff, PM_REMOVE))
+                DispatchMessageW(&pending);
+            require(!owner.overlay && visibleBubble() && owner.safeToRestart(), "observer cleanup blocked launcher");
+            const Binding conflict{MOD_CONTROL | MOD_SHIFT, VK_F11};
+            require(conflict.bind(host, 980), "observer did not release its temporary shortcut");
+            owner.trayChoice(Studio::TrayChoice::observe);
+            auto& full = *owner.observer;
+            full.mouse = {100, 100};
+            SendMessageW(full.rootWnd, WM_KEYDOWN, VK_SPACE, 1);
+            require(!full.shotKey && full.view == Overlay::View::watching, "shortcut conflict blocked the camera");
+            UnregisterHotKey(host, 980);
+            owner.start(true);
+            auto& main = *owner.overlay;
+            main.mouse = full.mouse;
+            SendMessageW(main.rootWnd, WM_KEYDOWN, VK_SPACE, 1);
+            full.raiseObserver();
+            RECT intersection{};
+            auto separate = [&] {
+                require(main.ready() && EqualRect(&main.choice, &full.choice) &&
+                            !IntersectRect(&intersection, &main.barRect, &full.barRect),
+                        "observer obscured original full-screen controls");
+                for (auto* picker : {&full, &main}) {
+                    for (auto& item : picker->items) {
+                        if (picker->disabled(item.id))
+                            continue;
+                        POINT center{(item.box.left + item.box.right) / 2, (item.box.top + item.box.bottom) / 2};
+                        require(picker->hit(center) >= 0 && ClientToScreen(picker->bar, &center) &&
+                                    WindowFromPoint(center) == picker->bar,
+                                "full-screen control unreachable");
+                    }
+                }
+            };
+            separate();
+            OffsetRect(&full.barRect, main.barRect.left - full.barRect.left, main.barRect.top - full.barRect.top);
+            full.showObserver(true, &main);
+            full.raiseObserver();
+            separate();
+            click(main, Cmd::close);
+            while (PeekMessageW(&pending, host, WM_APP, 0xbfff, PM_REMOVE))
+                DispatchMessageW(&pending);
+            require(!owner.overlay && owner.observer && full.running() && !full.subjectBar,
+                    "main cancellation interrupted observer");
+            owner.trayChoice(Studio::TrayChoice::observe);
+            while (PeekMessageW(&pending, host, WM_APP, 0xbfff, PM_REMOVE))
+                DispatchMessageW(&pending);
+            require(!owner.observer && visibleBubble(), "tray failed to end observer");
+            doc["dualFullscreen"] = "independent hit targets, automatic avoidance and key conflict";
+            owner.seedPicker = {};
+        }
         // A bubble shortcut starts the picker without raising the main window.
         // Compose a before/after reference strictly from our synthetic backing
         // image and the picker surfaces. No desktop DC is read here.
@@ -789,6 +963,106 @@ struct Harness {
         fs::remove(r.path);
         doc["capture"]["file"] = utf8(saved.native());
         owner.overlay.reset();
+        // The test desktop has no live source. Freeze a uniform image, operate
+        // the real bar and check the encoded result separately in measure_media.
+        for (bool preEnabled : {false, true}) {
+            using Cmd = Overlay::Cmd;
+            Result movie;
+            auto take = owner.makeOverlay();
+            auto& picker = *take;
+            picker.bindings = {};
+            picker.sheet.resize(width(desktop()), height(desktop()));
+            std::fill_n(picker.sheet.pixels, size_t(picker.sheet.w) * picker.sheet.h, 0xffc1d7e8);
+            Settings settings = c;
+            settings.cursor = settings.follow = settings.mic = settings.system = false;
+            picker.begin(true, settings, [&](Result result) { movie = std::move(result); });
+            const auto work = workArea(rect(100, 100, 1, 1));
+            const auto left = work.left + (width(work) - 512) / 2, top = work.top + (height(work) - 288) / 2;
+            select(picker, {left, top}, {left + 511, top + 287});
+            visibleReady(picker);
+            auto toggle = [&](bool on) {
+                click(picker, Cmd::includeBar);
+                checkBarSwitch(picker, on);
+            };
+            toggle(true);
+            picker.strip.png(dir / L"toolbar-ready-on.png");
+            if (!preEnabled)
+                toggle(false);
+            click(picker, Cmd::freeze);
+            require(picker.frozenStart && picker.scene.still && !picker.scene.window && !picker.config.mic &&
+                        !picker.config.system && !picker.config.cursor,
+                    "toolbar test must record only the synthetic image");
+            click(picker, Cmd::record);
+            require(picker.recorder && picker.scene.still && width(picker.barRect) > width(picker.choice),
+                    "test needs a recording narrower than its toolbar");
+            auto dragOutside = [&](bool above) {
+                auto box = picker.items.front().box;
+                POINT grip{(box.left + box.right) / 2, (box.top + box.bottom) / 2};
+                const auto start = MAKELPARAM(grip.x, grip.y);
+                const auto y = above ? work.top + 2 : work.bottom - height(picker.barRect) - 2;
+                SendMessageW(picker.bar, WM_LBUTTONDOWN, MK_LBUTTON, start);
+                SendMessageW(picker.bar, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(grip.x, y - picker.barRect.top + grip.y));
+                SendMessageW(picker.bar, WM_LBUTTONUP, 0, start);
+                RECT actual{};
+                require(picker.customBar && GetWindowRect(picker.bar, &actual) && EqualRect(&actual, &picker.barRect) &&
+                            (above ? actual.bottom <= picker.choice.top : actual.top >= picker.choice.bottom),
+                        "could not drag toolbar outside the selected area");
+            };
+            auto hold = [&] {
+                const auto target = picker.recorder->meter.elapsed.load() + second * 3 / 5;
+                const auto timeout = now() + 8 * second;
+                while (picker.recorder && picker.running() && picker.recorder->meter.elapsed < target && now() < timeout) {
+                    picker.track();
+                    Sleep(5);
+                }
+                require(picker.recorder && picker.running() && picker.recorder->meter.elapsed >= target,
+                        "toolbar recording stalled");
+            };
+            checkBarSwitch(picker, preEnabled);
+            if (preEnabled) {
+                hold();
+                click(picker, Cmd::color);
+                auto chip = std::find_if(picker.items.begin(), picker.items.end(),
+                                         [](const auto& item) { return item.id == Cmd::chooseColor && item.sample == 3; });
+                require(chip != picker.items.end(), "missing swatch");
+                picker.hint(int(chip - picker.items.begin()));
+                require(IsWindowVisible(picker.tip.handle()), "palette hint did not appear");
+                hold();
+                click(picker, Cmd::chooseColor, 3);
+                hold();
+                toggle(false);
+                hold();
+            } else {
+                dragOutside(true);
+                hold();
+                toggle(true);
+                picker.strip.png(dir / L"toolbar-live-on.png");
+                hold();
+                dragOutside(false);
+                hold();
+                toggle(false);
+                click(picker, Cmd::pause);
+                toggle(true);
+                toggle(false);
+                require(picker.paused(), "changing the toolbar setting resumed a paused recording");
+                click(picker, Cmd::pause);
+                hold();
+            }
+            click(picker, Cmd::stop);
+            const auto timeout = now() + 8 * second;
+            while (picker.running() && now() < timeout) {
+                picker.track();
+                Sleep(5);
+            }
+            require(!picker.running() && movie.error.empty() && isDraft(movie.path),
+                    "toolbar recording did not finalize");
+            const auto path = dir / (preEnabled ? L"toolbar-palette.mp4" : L"toolbar-toggle.mp4");
+            fs::copy_file(movie.path, path, fs::copy_options::overwrite_existing);
+            discard(movie.path);
+            auto& report = doc[preEnabled ? "toolbarPalette" : "toolbarToggle"];
+            report = movie.detail;
+            report["file"] = utf8(path.native());
+        }
         owner.routeKeys(Studio::KeyMode::offline);
         DestroyWindow(host);
         checkRecordingAudio(dir, doc);

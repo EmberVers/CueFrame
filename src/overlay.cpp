@@ -1,12 +1,16 @@
 #include "overlay.h"
 #include "window_capture.h"
 #include "gate_tokens.h"
+#include "region_capture.h"
 namespace cf {
 namespace gd = Gdiplus;
 static constexpr uint32_t palette[] = {0xff573e, 0xffcb49, 0x3dd7aa, 0x549bff, 0xd988ff, 0xffffff, 0x171a22};
 static constexpr const wchar_t* paletteNames[] = {L"珊瑚红", L"金黄", L"薄荷绿", L"天蓝", L"紫色", L"白色", L"黑色"};
 static_assert(std::size(palette) == std::size(paletteNames));
 static constexpr wchar_t overlayClass[] = L"CueFrame.InkSurface";
+static constexpr wchar_t observerClass[] = L"CueFrame.Observer";
+static constexpr Binding shotBinding{MOD_CONTROL | MOD_SHIFT, VK_F11};
+static constexpr int shotId = 74;
 static constexpr UINT timerId = 31, hintTimer = 32;
 static constexpr uint32_t translucent(uint32_t rgb, BYTE alpha) {
     return (rgb & 0xffffffu) | uint32_t(alpha) << 24;
@@ -96,8 +100,8 @@ void Overlay::begin(bool video, Settings s, std::function<void(Result)> cb) {
             RECT r;
             DWORD pid = 0;
             GetWindowThreadProcessId(hwnd, &pid);
-            if (pid == GetCurrentProcessId() || !windowBox(hwnd, r) || GetShellWindow() == hwnd ||
-                GetDesktopWindow() == hwnd)
+            if ((pid == GetCurrentProcessId() && hwnd != self.subject) || !windowBox(hwnd, r) ||
+                GetShellWindow() == hwnd || GetDesktopWindow() == hwnd)
                 return TRUE;
             auto ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             if (ex & WS_EX_TRANSPARENT)
@@ -115,16 +119,17 @@ void Overlay::begin(bool video, Settings s, std::function<void(Result)> cb) {
     WNDCLASSEXW wc{sizeof(wc)};
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.lpfnWndProc = dispatch;
-    wc.lpszClassName = overlayClass;
+    wc.lpszClassName = subject ? observerClass : overlayClass;
     wc.style = CS_DBLCLKS;
     RegisterClassExW(&wc);
-    rootWnd =
-        CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, overlayClass, L"CueFrame · 选择范围", WS_POPUP, world.left,
-                        world.top, width(world), height(world), nullptr, nullptr, wc.hInstance, this);
+    rootWnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, wc.lpszClassName,
+                              subject ? L"CueFrame · 旁拍范围" : L"CueFrame · 选择范围", WS_POPUP, world.left,
+                              world.top, width(world), height(world), nullptr, nullptr, wc.hInstance, this);
     if (!rootWnd)
         throw std::runtime_error("无法启动选区工具");
-    bar = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, overlayClass, L"CueFrame · 工具条",
-                          WS_POPUP, 0, 0, 1, 1, rootWnd, nullptr, wc.hInstance, this);
+    bar = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName,
+                          subject ? L"CueFrame · 旁拍" : L"CueFrame · 工具条", WS_POPUP, 0, 0, 1, 1, rootWnd, nullptr,
+                          wc.hInstance, this);
     if (!bar)
         throw std::runtime_error("无法启动录制工具条");
     tip.attach(bar);
@@ -135,6 +140,127 @@ void Overlay::begin(bool video, Settings s, std::function<void(Result)> cb) {
     SetForegroundWindow(rootWnd);
     SetFocus(rootWnd);
     SetTimer(rootWnd, timerId, 20, nullptr);
+}
+void Overlay::observe(HWND host, Settings s, std::function<void(const fs::path&)> copy,
+                      std::function<void(Result)> cb) {
+    subject = host;
+    copyShot = std::move(copy);
+    s.follow = false;
+    begin(true, s, std::move(cb));
+}
+void Overlay::excludeObserver(const Overlay* other) {
+    // Freeze the handle list before starting the worker. A new observer cannot
+    // be opened while a normal picker or recording exists.
+    if (recorder)
+        return;
+    auto extra = other ? other->surfaces() : std::array<HWND, 3>{};
+    std::copy(extra.begin(), extra.end(), scene.controls.begin() + 3);
+}
+void Overlay::showObserver(bool visible, const Overlay* primary) {
+    if (!subject || !running() || selecting() || saving())
+        return;
+    subjectBar = primary ? primary->bar : nullptr;
+    if (!visible) {
+        hint(-1);
+        ShowWindow(bar, SW_HIDE);
+        ShowWindow(rootWnd, SW_HIDE);
+    } else {
+        place(rootWnd, choice);
+        place(bar, barRect);
+    }
+}
+void Overlay::raiseObserver() {
+    // A new full-screen picker must not bury the only stop button. Leave
+    // unrelated applications, menus, pointer capture and keyboard focus alone.
+    if (!IsWindowVisible(bar) || items.empty())
+        return;
+    RECT other{}, overlap{};
+    if (!customBar && subjectBar && IsWindowVisible(subjectBar) && GetWindowRect(subjectBar, &other) &&
+        IntersectRect(&overlap, &barRect, &other)) {
+        const auto bounds = workArea(barRect);
+        const int h = height(barRect), gap = u(gate::gap);
+        int top = other.top - h - gap;
+        if (top < bounds.top)
+            top = other.bottom + gap;
+        if (top >= bounds.top && top + h <= bounds.bottom) {
+            hint(-1);
+            OffsetRect(&barRect, 0, top - barRect.top);
+            place(bar, barRect);
+        }
+    }
+    POINT at{barRect.right - width(items.back().box) / 2 - u(gate::space), barRect.top + height(barRect) / 2};
+    HWND top = WindowFromPoint(at);
+    DWORD pid{};
+    if (top && top != bar && top != tip.handle() && GetWindowThreadProcessId(top, &pid) &&
+        pid == GetCurrentProcessId())
+        place(bar, barRect);
+}
+void Overlay::watch() {
+    // Only the initial picker freezes the desktop. From now on the original
+    // CueFrame remains interactive, even under the outline of the watched area.
+    view = View::watching;
+    target = nullptr;
+    scene.area = choice;
+    scene.ink.dpi = scale;
+    drag = false;
+    selection.release();
+    sheet.release();
+    ShowWindow(rootWnd, SW_HIDE);
+    SetWindowLongPtrW(rootWnd, GWL_EXSTYLE,
+                      WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
+    paintBoard();
+    place(rootWnd, choice);
+    shotKey = std::find(bindings.begin(), bindings.end(), shotBinding) == bindings.end() &&
+              shotBinding.bind(rootWnd, shotId);
+    layout();
+}
+void Overlay::readObservedFrame(Surface& frame) {
+    try {
+        RegionCapture capture(choice, surfaces());
+        capture.read(frame);
+    } catch (const std::runtime_error&) {
+        // A failure of the region filter may be the very bug being reported.
+        // Only for an explicit photo, conceal our controls and sample the same
+        // rectangle through the ordinary PNG path. Never widen the selection.
+        const auto primaryBar = subjectBar;
+        showObserver(false);
+        try {
+            DwmFlush();
+            frame.grab(choice);
+        } catch (...) {
+            showObserver(true);
+            subjectBar = primaryBar;
+            throw;
+        }
+        showObserver(true);
+        subjectBar = primaryBar;
+    }
+}
+void Overlay::snapshot() {
+    if (!subject || (view != View::watching && view != View::recording))
+        return;
+    try {
+        Surface frame;
+        if (recorder && !scene.paused) {
+            std::shared_ptr<Surface> latest;
+            {
+                std::lock_guard guard(scene.lock);
+                latest = scene.latest;
+            }
+            if (!latest)
+                throw std::runtime_error("正在准备画面");
+            frame.copy(*latest);
+        } else {
+            // During a pause the last movie frame can be arbitrarily old.
+            readObservedFrame(frame);
+        }
+        auto path = clipName(false);
+        frame.png(path);
+        copyShot(path);
+        notify("已复制 PNG");
+    } catch (const std::exception& e) {
+        notify(e.what());
+    }
 }
 void Overlay::choose(POINT pos) {
     mouse = pos;
@@ -217,6 +343,10 @@ void Overlay::confirm() {
         drag = false;
         choose(mouse);
         drawSelection();
+        return;
+    }
+    if (subject) {
+        watch();
         return;
     }
     view = View::ready;
@@ -351,6 +481,8 @@ bool Overlay::dismissPalette() {
 RECT Overlay::noticeBounds() const {
     if (!noticeUntil || now() >= noticeUntil)
         return {};
+    if (subject)
+        return {};
     // Keep elapsed time, freeze, pause and stop visible and usable throughout a take.
     if (view == View::recording && dividers.size() >= 2)
         return {dividers.front(), 0, dividers.back(), strip.h};
@@ -374,6 +506,25 @@ SIZE Overlay::measureTools(float factor) {
         x += u(gate::gap);
     };
     add(Cmd::grip, L"", L"拖动工具条", 16);
+    if (subject) {
+        const bool standby = view == View::watching;
+        add(Cmd::level, L"", L"旁拍范围", standby ? 106 : 156);
+        group();
+        if (standby) {
+            add(Cmd::microphone, L"", config.mic ? L"关闭旁录麦克风" : L"打开旁录麦克风");
+            add(Cmd::systemSound, L"", config.system ? L"关闭旁录系统声音" : L"打开旁录系统声音");
+            group();
+        }
+        add(Cmd::png, L"", shotKey ? L"复制旁拍截图   Ctrl+Shift+F11" : L"复制旁拍截图");
+        if (standby) {
+            add(Cmd::record, L"", L"开始旁录");
+            add(Cmd::close, L"", L"关闭旁拍");
+        } else {
+            add(Cmd::pause, L"", L"暂停旁录");
+            add(Cmd::stop, L"", L"结束旁录并复制 MP4");
+        }
+        return {x - u(2) + u(gate::space + gate::lineWidth), h};
+    }
     add(Cmd::level, L"",
         view == View::ready ? (target ? L"切换跟随窗口与固定区域" : L"固定选区 · 拖边缘微调，方向键移动")
                             : L"录制时长与麦克风电平",
@@ -423,13 +574,16 @@ SIZE Overlay::measureTools(float factor) {
     }
     if (view == View::ready) {
         add(Cmd::reselect, L"", L"重新选择区域");
-        if (wantVideo)
+        if (wantVideo) {
+            add(Cmd::includeBar, L"", L"录入工具栏");
             add(Cmd::freeze, L"", L"冻结画面");
+        }
         add(Cmd::record, L"", wantVideo ? L"开始录制" : L"录制截图讲解");
         if (!wantVideo)
             add(Cmd::png, L"", L"复制 PNG · 双击选区或 Enter");
         add(Cmd::close, L"", L"取消 · Esc");
     } else {
+        add(Cmd::includeBar, L"", L"录入工具栏");
         add(Cmd::freeze, L"", L"冻结画面");
         add(Cmd::pause, L"", L"暂停录制");
         add(Cmd::stop, L"", withKey(L"完成录制", 4).c_str());
@@ -457,7 +611,13 @@ void Overlay::layout() {
     if (top + h > work.bottom)
         top = choice.top - h - u(10);
     if (top < work.top)
-        top = choice.bottom - h - u(16);
+        top = subject ? choice.top + u(16) : choice.bottom - h - u(16);
+    // Show the strip in its recorded position if there is room. Keep a
+    // manually placed or oversized toolbar fully usable outside the frame.
+    if (includeToolbar && view == View::recording && (top >= choice.bottom || top + h <= choice.top) &&
+        width(choice) >= w + 2 * u(gate::gap) &&
+        height(choice) >= 3 * h)
+        top = choice.bottom - h - u(gate::gap);
     if (customBar) {
         left = barRect.left;
         top = barRect.top;
@@ -521,8 +681,8 @@ void Overlay::paintBar() {
                       (id == Cmd::marker && scene.ink.active == Tool::marker) ||
                       (id == Cmd::laser && scene.ink.active == Tool::laser) ||
                       (id == Cmd::lens && scene.ink.active == Tool::lens) || (id == Cmd::freeze && freeze) ||
-                      (id == Cmd::pause && pause);
-        bool primary = (id == Cmd::record && wantVideo) || id == Cmd::stop || id == Cmd::png;
+                      (id == Cmd::includeBar && includeToolbar) || (id == Cmd::pause && pause);
+        bool primary = (id == Cmd::record && wantVideo) || id == Cmd::stop || (id == Cmd::png && !subject);
         bool dim = disabled(id);
         const bool passive = id == Cmd::level && (view != View::ready || !target);
         if (!dim && !passive && (active || primary || hover == j))
@@ -548,6 +708,21 @@ void Overlay::paintBar() {
         };
         auto ring = [&](int r) { g.DrawEllipse(&p, cx - u(r), cy - u(r), u(2 * r), u(2 * r)); };
         switch (id) {
+        case Cmd::includeBar: {
+            const float dx = 9 * scale, dy = 8.5f * scale;
+            for (float sign : {-1.f, 1.f})
+                g.DrawBezier(&p, cx - dx, float(cy), cx - dx * .45f, cy + sign * dy,
+                             cx + dx * .45f, cy + sign * dy, cx + dx, float(cy));
+            if (includeToolbar)
+                g.FillEllipse(&solid, cx - 3.f * scale, cy - 3.f * scale, 6.f * scale, 6.f * scale);
+            else {
+                ring(3);
+                gd::Pen gap(gd::Color(hover == j ? gate::buttonHover : gate::floating), 4.f * scale);
+                g.DrawLine(&gap, cx - dx, cy - dy, cx + dx, cy + dy);
+                line(-9, -8.5f, 9, 8.5f);
+            }
+            break;
+        }
         case Cmd::microphone:
             g.DrawArc(&p, cx - u(3), cy - u(9), u(6), u(6), 180, 180);
             g.DrawArc(&p, cx - u(3), cy - u(3), u(6), u(6), 0, 180);
@@ -580,12 +755,20 @@ void Overlay::paintBar() {
                     g.FillEllipse(&muted, cx + u(col * 2 - 1), cy + u(row * 5 - 1), u(2.5f), u(2.5f));
             break;
         case Cmd::level: {
-            if (view == View::ready) {
+            if (view == View::watching) {
+                type.draw(g, L"旁拍", x, y, w, h - u(14), gate::body * scale, gate::signal, true);
+                auto size = std::to_wstring(width(choice)) + L" × " + std::to_wstring(height(choice));
+                type.draw(g, size, x, y + u(18), w, h - u(18), gate::fine * scale, gate::subtle);
+            } else if (view == View::ready) {
                 wstring info = std::to_wstring(width(choice)) + L" × " + std::to_wstring(height(choice));
                 type.draw(g, info, x, y, w, h - u(14), gate::body * scale, gate::strong, true);
                 type.draw(g, follow ? L"跟随窗口" : L"固定区域", x, y + u(18), w, h - u(18), gate::fine * scale,
                           gate::subtle);
             } else if (recorder) {
+                if (subject) {
+                    type.draw(g, L"旁录", x, y, u(36), h, gate::body * scale, gate::signal, true);
+                    x += u(40);
+                }
                 auto& met = recorder->meter;
                 int sec = int(met.elapsed / second);
                 wchar_t buf[30]{};
@@ -777,7 +960,41 @@ void Overlay::paintBar() {
                 gate::radius * scale);
         type.draw(g, wide(notice), area.left, 0, width(area), strip.h, gate::body * scale, gate::signalHover);
     }
+    if (includeToolbar && view == View::recording) {
+        g.Flush(gd::FlushIntentionSync);
+        publishToolbar();
+    }
     InvalidateRect(bar, nullptr, FALSE);
+}
+void Overlay::publishToolbar() {
+    if (!includeToolbar || view != View::recording || !strip.dc)
+        return;
+    // Reuse the backing DIBs. The current scene and the encoder can each
+    // retain one snapshot, so never repaint either of those two in place.
+    auto slot = std::find_if(toolbarFrames.begin(), toolbarFrames.end(),
+                             [](const auto& frame) { return frame.use_count() <= 1; });
+    if (slot == toolbarFrames.end())
+        return;
+    auto& frame = *slot;
+    if (!frame)
+        frame = std::make_shared<ToolbarFrame>();
+    frame->bounds = barRect;
+    frame->selection = choice;
+    frame->dpi = scale;
+    frame->strip.copy(strip);
+    if (tip.handle() && IsWindowVisible(tip.handle()) && GetWindowRect(tip.handle(), &frame->hintBounds))
+        frame->hint.copy(tip.bitmap());
+    else
+        frame->hint.release();
+    frame->pointer = {-1, -1};
+    frame->pressed = false;
+    POINT at = mouseScreen();
+    if (config.cursor && PtInRect(&barRect, at)) {
+        frame->pointer = {at.x - barRect.left, at.y - barRect.top};
+        frame->pressed = down >= 0;
+    }
+    std::lock_guard guard(scene.lock);
+    scene.toolbar = frame;
 }
 int Overlay::frameRate(Cmd cmd) {
     switch (cmd) {
@@ -796,8 +1013,9 @@ int Overlay::frameRate(Cmd cmd) {
 bool Overlay::disabled(Cmd command) const {
     if (view == View::saving)
         return true;
-    if (scene.paused && command != Cmd::pause && command != Cmd::stop && command != Cmd::grip &&
-        command != Cmd::level)
+    if (scene.paused && !(subject && command == Cmd::png) && command != Cmd::includeBar &&
+        command != Cmd::pause && command != Cmd::stop &&
+        command != Cmd::grip && command != Cmd::level)
         return true;
     return (command == Cmd::undo || command == Cmd::erase) && scene.ink.strokes.empty();
 }
@@ -808,19 +1026,27 @@ wstring Overlay::tooltip(const Item& item) const {
         return key.empty() ? text : text + L"   " + key;
     };
     switch (item.id) {
+    case Cmd::includeBar:
+        return includeToolbar ? L"不录入工具栏" : L"录入工具栏";
     case Cmd::record: {
-        wstring text = wantVideo ? L"开始录制" : L"录制截图讲解";
+        wstring text = subject     ? L"开始旁录 · " + std::to_wstring(config.fps) + L" FPS"
+                       : wantVideo ? L"开始录制"
+                                   : L"录制截图讲解";
         text += config.mic ? (config.system ? L" · 麦克风和系统声音" : L" · 麦克风")
                            : (config.system ? L" · 仅系统声音" : L" · 静音");
-        return wantVideo ? text + L"   Enter" : text;
+        return wantVideo && !subject ? text + L"   Enter" : text;
     }
     case Cmd::freeze:
         if (preparing)
             return frozenStart ? L"从实时画面开始录制" : L"以冻结画面开始录制";
         return keyed(scene.still ? L"恢复实时画面" : L"冻结画面", 2);
     case Cmd::pause:
+        if (subject)
+            return scene.paused ? L"继续旁录" : L"暂停旁录";
         return keyed(scene.paused ? L"继续录制" : L"暂停录制", 3);
     case Cmd::level:
+        if (view == View::watching)
+            return L"只拍框内 · 可直接操作 CueFrame";
         if (preparing) {
             if (target)
                 return follow ? L"切换为固定区域" : L"切换为跟随窗口";
@@ -854,16 +1080,26 @@ void Overlay::hint(int index) {
     if (bar)
         KillTimer(bar, hintTimer);
     if (index < 0 || index >= int(items.size())) {
+        bool shown = tip.handle() && IsWindowVisible(tip.handle());
         tip.hide();
+        if (shown)
+            publishToolbar();
         return;
     }
     const auto& item = items[index];
     tip.show(tooltip(item), barRect, barRect.left + item.box.left + width(item.box) / 2);
+    publishToolbar();
 }
 void Overlay::notify(string text) {
     hint(-1);
     hover = down = -1;
     dismissPalette();
+    if (subject) {
+        tip.show(wide(text), barRect, barRect.left + width(barRect) / 2);
+        SetTimer(bar, hintTimer, 1800, nullptr);
+        paintBar();
+        return;
+    }
     notice = std::move(text);
     noticeUntil = now() + second * 17 / 10;
     paintBar();
@@ -957,6 +1193,11 @@ void Overlay::cursorPos(POINT p) {
 void Overlay::hotkeys(bool on) {
     if (!rootWnd)
         return;
+    if (subject) {
+        if (!on && std::exchange(shotKey, false))
+            UnregisterHotKey(rootWnd, shotId);
+        return;
+    }
     bool conflict = false;
     for (int i = 0; i < int(keys.size()); ++i) {
         if (keys[i])
@@ -1021,6 +1262,20 @@ void Overlay::action(Cmd c, int sample) {
     if (disabled(c))
         return;
     hint(-1);
+    if (c == Cmd::includeBar) {
+        if (subject || (view != View::recording && !(ready() && wantVideo)))
+            return;
+        includeToolbar = !includeToolbar;
+        if (!includeToolbar) {
+            std::lock_guard guard(scene.lock);
+            scene.toolbar.reset();
+        }
+        if (view == View::recording && !customBar)
+            layout();
+        else
+            paintBar();
+        return;
+    }
     if (c == Cmd::color || c == Cmd::chooseColor) {
         if (c == Cmd::chooseColor) {
             if (!paletteOpen || sample < 0 || sample >= int(std::size(palette)))
@@ -1040,7 +1295,7 @@ void Overlay::action(Cmd c, int sample) {
         return;
     }
     if (c == Cmd::microphone || c == Cmd::systemSound) {
-        if (view == View::ready && wantVideo) {
+        if ((view == View::ready || view == View::watching) && wantVideo) {
             bool& enabled = c == Cmd::microphone ? config.mic : config.system;
             enabled = !enabled;
             layout();
@@ -1123,6 +1378,10 @@ void Overlay::action(Cmd c, int sample) {
         selectAgain();
         return;
     case Cmd::png: {
+        if (subject) {
+            snapshot();
+            return;
+        }
         if (view != View::ready || !scene.still)
             return;
         Surface result;
@@ -1133,7 +1392,7 @@ void Overlay::action(Cmd c, int sample) {
         return;
     }
     case Cmd::record: {
-        if (view != View::ready)
+        if (view != View::ready && view != View::watching)
             return;
         auto output = clipName(true);
         if (!frozenStart) {
@@ -1141,7 +1400,8 @@ void Overlay::action(Cmd c, int sample) {
             scene.ink.active = Tool::pointer;
         }
         shade.reset();
-        scene.controls = {rootWnd, bar, tip.handle()};
+        auto controls = surfaces();
+        std::copy(controls.begin(), controls.end(), scene.controls.begin());
         ShowWindow(rootWnd, SW_HIDE);
         SetWindowLongPtrW(rootWnd, GWL_EXSTYLE, GetWindowLongPtrW(rootWnd, GWL_EXSTYLE) | WS_EX_LAYERED);
         view = View::recording;
@@ -1175,9 +1435,23 @@ void Overlay::track() {
         }
         return;
     }
+    if (subject && ticks % 5 == 0)
+        raiseObserver();
+    if (view == View::watching)
+        return;
     if (recorder && recorder->meter.finished) {
         recorder->join();
         auto& r = recorder->report;
+        if (subject && !r.frames && view != View::saving) {
+            string problem = r.error;
+            recorder.reset();
+            view = View::watching;
+            scene.paused = false;
+            scene.latest.reset();
+            layout();
+            notify(problem);
+            return;
+        }
         if (!r.frames && view != View::saving && sheet.dc) {
             string problem = r.error;
             hotkeys(false);
@@ -1263,6 +1537,8 @@ void Overlay::track() {
         paintBoard();
     if (ticks % 4 == 0)
         paintBar();
+    else if (includeToolbar && moved && PtInRect(&barRect, point))
+        publishToolbar();
 }
 void Overlay::pauseForLock() {
     if (view != View::recording || !recorder || scene.paused)
@@ -1442,12 +1718,19 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             hint(hover);
         return 0;
     case WM_HOTKEY:
+        if (subject) {
+            if (shotKey && wp == shotId && LOWORD(lp) == shotBinding.flags && HIWORD(lp) == shotBinding.vk)
+                snapshot();
+            return 0;
+        }
         if (wp >= 70 && wp <= 72)
             action(wp == 70 ? Cmd::freeze : wp == 71 ? Cmd::pause : Cmd::stop);
         if (wp == 73)
             action(scene.ink.active == Tool::pen ? Cmd::point : Cmd::pen);
         return 0;
     case WM_KEYDOWN:
+        if (subject && !selecting())
+            return 0;
         commitTap();
         if (wp != VK_ESCAPE || !(lp & (1LL << 30)))
             handleKey(int(wp));
@@ -1530,6 +1813,7 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                                clamp<int>(q.y - grip.y, wa.top, max<LONG>(wa.top, wa.bottom - ht)), w, ht);
                 customBar = true;
                 place(bar, barRect);
+                publishToolbar();
                 return 0;
             }
             int i = hit(p);

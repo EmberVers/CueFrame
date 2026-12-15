@@ -13,7 +13,7 @@ class Studio {
     HWND hwnd = nullptr;
     static constexpr UINT trayMessage = WM_APP + 36, trayTimer = 6;
     bool trayActive = false, trayV4 = false, quitPending = false;
-    enum class TrayChoice : UINT { toggle = 1, quit };
+    enum class TrayChoice : UINT { toggle = 1, quit, observe };
     UINT taskbarCreated = 0;
     void installTray();
     void removeTray();
@@ -35,6 +35,11 @@ class Studio {
     bool fullscreen = false, requestBubble = false, reopening = false;
     std::optional<CaptureType> captureFonts;
     std::unique_ptr<Overlay> overlay;
+    std::unique_ptr<Overlay> observer;
+    std::optional<Result> observed;
+    void startObserver();
+    void endObserver();
+    void copyObserved(const fs::path& file);
     Audition audition;
     std::unique_ptr<Sound> fixture;
     std::mutex inboxLock;
@@ -82,6 +87,9 @@ class Studio {
     void display(const fs::path& p, json info = json::object());
     void history(const string& changed = {});
     std::unique_ptr<Overlay> makeOverlay();
+#ifdef CUEFRAME_CHECKS
+    std::function<void(Overlay&)> seedPicker;
+#endif
     void start(bool record);
     void shutdown();
     void fitFrame();

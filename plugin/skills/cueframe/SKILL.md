@@ -13,6 +13,9 @@ description: Open CueFrame for user-controlled Windows screenshots, annotated sc
 
 ## 本机管理
 
+- 要让普通录屏带上工具栏，点雪花左侧的眼睛「录入工具栏」。橙色睁眼表示开启，可随时切换，每次新录屏默认关闭。选区外的工具栏会缩放贴入视频，采集范围保持不变。
+- 要演示气泡、面板或框选过程，右键托盘图标选「拍摄 CueFrame」，拖出包含演示位置的范围，或空格选当前屏幕。旁拍条上的相机或可用时的 Ctrl+Shift+F11 复制 PNG，圆形按钮开始旁录，方形按钮结束并复制 MP4。两路完成的素材按正常保留期进入历史。window.observer.state 独立显示旁拍状态。旁拍不会自动交付到对话，勿替用户启动采集。
+
 - 用户要找回、直接打开录屏气泡时，用 cueframe_open，view 为 bubble。要主窗口用 window。检查返回的 state 和 window。opened 表示窗口已显示，reviewing 表示选区待确认，recording 或 paused 表示已找回工具条。遇到旧版 capture 状态时保留当前操作，不要强制退出或把创建进程成功当作气泡已显示。没有工具更新时可在对应插件目录运行 `bin/CueFrame.exe --cli open bubble`。
 
 - 用户要求检查更新时用 cueframe_check_update 或 `--cli update check` 查询个人仓库 EmberVers/CueFrame 的正式版。仅查询版本，不触发安装。0.5.0 起有新版时点气泡左端下载箭头或「设置 → 更新」中的更新按钮，下载校验后重启。旧版用户需从 Releases 手动升级一次。更新不改正在服务的旧连接，判断运行版本看 window.version。
