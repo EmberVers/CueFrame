@@ -149,10 +149,10 @@ Settings Settings::parse(const json& j) {
     Settings s;
     try {
         s.fps = j.value("fps", s.fps);
-        if (s.fps != 15 && s.fps != 30 && s.fps != 45 && s.fps != 60)
+        if (std::find(fpsChoices.begin(), fpsChoices.end(), s.fps) == fpsChoices.end())
             s.fps = 30;
         s.maxEdge = j.value("maxEdge", s.maxEdge);
-        if (s.maxEdge != 0 && s.maxEdge != 1280 && s.maxEdge != 1920 && s.maxEdge != 2560)
+        if (std::find(maxEdgeChoices.begin(), maxEdgeChoices.end(), s.maxEdge) == maxEdgeChoices.end())
             s.maxEdge = 1920;
         s.gain = clamp(j.value("gain", s.gain), 0, 30);
         s.quality = clamp(j.value("quality", s.quality), 0, 2);

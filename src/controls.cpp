@@ -12,6 +12,16 @@ namespace {
 constexpr std::array<const char*, 6> actions{"screenshot", "record", "freeze", "pause", "finish", "draw"};
 constexpr std::array<const char*, 11> preferences{"fps", "quality", "maxEdge", "gain",   "systemVolume", "enhance",
                                                   "mic", "system",  "cursor",  "follow", "retentionDays"};
+template <size_t N>
+string choiceText(const std::array<int, N>& values) {
+    string text;
+    for (int value : values) {
+        if (!text.empty())
+            text += '/';
+        text += std::to_string(value);
+    }
+    return text;
+}
 void expect(bool condition, const char* error) {
     if (!condition)
         throw std::runtime_error(error);
@@ -319,10 +329,12 @@ json managementTools() {
         "An empty binding explicitly clears it. Never start a capture.",
         {{"action", {{"type", "string"}, {"enum", actions}}}, {"binding", {{"type", "string"}}}},
         json::array({"action", "binding"}), false);
-    add("cueframe_set_preference", "更改 CueFrame 设置",
-        "Change one local preference for future captures. fps 15/30/45/60, "
-        "quality 0..2, maxEdge 0/1280/1920/2560, gain 0..30 dB, systemVolume 0..100, retentionDays 1/3/7/14/30/90. "
-        "Other options are booleans. Does not activate any devices or record.",
+    const string preferenceDescription =
+        "Change one local preference for future captures. fps " + choiceText(fpsChoices) +
+        ", quality 0..2, maxEdge " + choiceText(maxEdgeChoices) +
+        ", gain 0..30 dB, systemVolume 0..100, retentionDays 1/3/7/14/30/90. "
+        "Other options are booleans. Does not activate any devices or record.";
+    add("cueframe_set_preference", "更改 CueFrame 设置", preferenceDescription.c_str(),
         {{"key", {{"type", "string"}, {"enum", preferences}}},
          {"value", {{"anyOf", json::array({json{{"type", "integer"}}, json{{"type", "boolean"}}})}}}},
         json::array({"key", "value"}), false);

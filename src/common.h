@@ -72,6 +72,8 @@ json readJson(const fs::path& path);
 string base64(std::string_view bytes);
 string message(const fs::path& file);
 void reveal(const fs::path& file);
+inline constexpr std::array<int, 4> fpsChoices{15, 30, 45, 60};
+inline constexpr std::array<int, 4> maxEdgeChoices{0, 1280, 1920, 2560};
 struct Settings {
     int fps = 30, gain = 10, quality = 1, maxEdge = 1920, systemVolume = 36;
     bool mic = true, system = false, enhance = true, cursor = true, follow = true;
