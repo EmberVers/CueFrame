@@ -84,6 +84,10 @@ struct ClipboardProbe {
         retentionDays(3);
         Studio host;
         host.clipboard = MediaClipboard{open, empty, set, close};
+        vector<string> notices;
+        vector<json> events;
+        host.observerNotice = [&](const string& text) { notices.push_back(text); };
+        host.sent = [&](const json& event) { events.push_back(event); };
         doc["sink"] = "Windows Shell IDataObject; system clipboard untouched";
         host.hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"Clipboard fixture", WS_POPUP,
                                     desktop().left - 2500, desktop().top - 2500, 420, 460, nullptr, nullptr,
@@ -111,6 +115,7 @@ struct ClipboardProbe {
         host.observed = Result{take};
         host.endObserver();
         verify(clips() / take.filename(), readFile(movie), false);
+        require(notices.empty(), "successful side captures emitted a warning");
         busy = true;
         auto locked = clipName(false);
         fs::copy_file(shot, locked);
@@ -127,6 +132,76 @@ struct ClipboardProbe {
                     readJson(receipt(id)) == json{{"state", "pending"}} && host.keyMode == Studio::KeyMode::offline,
                 "observer interfered with the main draft, clipboard or panel ticket");
         doc["observer"] = "PNG and MP4, pending panel, protected draft and busy clipboard";
+        require(notices.empty(), "observer notified without a warning");
+        busy = true;
+        events.clear();
+        auto sideWarned = clipName(true);
+        fs::copy_file(movie, sideWarned);
+        const auto sideWarnedSaved = clips() / sideWarned.filename();
+        host.observed = Result{sideWarned, "磁盘空间不足，录制提前结束"};
+        const HWND sideFocus = GetForegroundWindow();
+        const bool sideVisible = IsWindowVisible(host.hwnd) != FALSE;
+        host.endObserver();
+        busy = false;
+        require(notices.size() == 1, "side dual failure did not notify once");
+        const auto& sideNotice = notices.front();
+        require(sideNotice.find("磁盘空间不足，录制提前结束") != string::npos &&
+                    sideNotice.find("复制失败") != string::npos &&
+                    sideNotice.find("剪贴板正被占用") != string::npos &&
+                    sideNotice.find("旁拍已保存到历史") != string::npos &&
+                    sideNotice.find("素材已被移走") == string::npos,
+                "side dual failure lost a reason or misreported history");
+        require(isClip(sideWarnedSaved) && !isDraft(sideWarnedSaved) && !fs::exists(sideWarned) &&
+                    lookup(sideWarnedSaved).life == Life::expiring && events.size() == 1 &&
+                    events.front().value("event", "") == "historyChanged" && !host.observed && !host.observer &&
+                    host.current == shot && isDraft(shot) && host.ticket == id && !host.waitingAck &&
+                    !host.compact && (IsWindowVisible(host.hwnd) != FALSE) == sideVisible &&
+                    GetForegroundWindow() == sideFocus && host.keyMode == Studio::KeyMode::offline &&
+                    readJson(receipt(id)) == json{{"state", "pending"}},
+                "side dual failure changed the main state or saved twice");
+        notices.clear();
+        events.clear();
+        auto sideBlocked = clipName(true);
+        fs::copy_file(movie, sideBlocked);
+        const auto sideBlockedClip = clips() / sideBlocked.filename();
+        HANDLE sideLock = CreateFileW(sideBlocked.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        require(sideLock != INVALID_HANDLE_VALUE, "cannot lock the side draft");
+        bool sideSaveFailed = false;
+        string sideSaveError;
+        try {
+            host.copyObserved(sideBlocked);
+        } catch (const std::exception& e) {
+            sideSaveFailed = true;
+            sideSaveError = e.what();
+        }
+        require(sideSaveFailed && notices.empty() && events.empty() &&
+                    sideSaveError.find("无法保存素材") != string::npos &&
+                    sideSaveError.find("已保存") == string::npos &&
+                    sideSaveError.find("历史") == string::npos && isDraft(sideBlocked) &&
+                    fs::exists(sideBlocked) && !fs::exists(sideBlockedClip),
+                "side save failure was reported as saved or moved into history");
+        host.observed = Result{sideBlocked, "磁盘空间不足，录制提前结束"};
+        const HWND blockedFocus = GetForegroundWindow();
+        const bool blockedVisible = IsWindowVisible(host.hwnd) != FALSE;
+        host.endObserver();
+        CloseHandle(sideLock);
+        require(notices.size() == 1 && events.empty(), "side save failure notified or announced history incorrectly");
+        const auto& blockedNotice = notices.front();
+        require(blockedNotice.find("磁盘空间不足，录制提前结束") != string::npos &&
+                    blockedNotice.find(sideSaveError) != string::npos &&
+                    blockedNotice.find("已保存") == string::npos &&
+                    blockedNotice.find("历史") == string::npos &&
+                    isDraft(sideBlocked) && fs::exists(sideBlocked) && !fs::exists(sideBlockedClip) &&
+                    !host.observed && !host.observer && host.current == shot && isDraft(shot) &&
+                    host.ticket == id && !host.waitingAck && !host.compact &&
+                    (IsWindowVisible(host.hwnd) != FALSE) == blockedVisible && GetForegroundWindow() == blockedFocus &&
+                    host.keyMode == Studio::KeyMode::offline &&
+                    readJson(receipt(id)) == json{{"state", "pending"}},
+                "side save failure changed the main state or falsely claimed history");
+        fs::remove(sideBlocked);
+        notices.clear();
+        verify(clips() / take.filename(), readFile(movie), false);
         host.result = Result{shot};
         host.endCapture();
         require(host.compact && IsWindowVisible(host.hwnd) && !IsIconic(host.hwnd) &&
@@ -161,6 +236,55 @@ struct ClipboardProbe {
         verify(video, readFile(movie), false);
         require(lookup(video).revision == prior, "retry reset retention");
         doc["contention"] = "recording kept, previous clipboard intact, retry passed";
+        events.clear();
+        busy = true;
+        attempts = 0;
+        auto warned = clipName(true);
+        fs::copy_file(movie, warned);
+        const auto warnedSaved = clips() / warned.filename();
+        host.result = Result{warned, "磁盘空间不足，录制提前结束"};
+        host.endCapture();
+        busy = false;
+        string warnedPreview;
+        for (const auto& event : events)
+            if (event.value("event", "") == "preview")
+                warnedPreview = event.at("details").value("warning", "");
+        require(attempts > 1 && isClip(warnedSaved) && !fs::exists(warned) &&
+                    lookup(warnedSaved).life == Life::expiring && host.current == warnedSaved &&
+                    !host.compact && IsWindowVisible(host.hwnd) && !host.result &&
+                    host.keyMode == Studio::KeyMode::normal,
+                "main dual failure lost the saved preview or state");
+        require(warnedPreview.find("磁盘空间不足，录制提前结束") != string::npos &&
+                    warnedPreview.find("剪贴板正被占用") != string::npos &&
+                    warnedPreview.find("素材已被移走") == string::npos,
+                "main preview lost the recording warning or copy failure");
+        verify(video, readFile(movie), false);
+        host.receive({{"action", "copy"}, {"name", utf8(warnedSaved.filename().native())}});
+        verify(warnedSaved, readFile(movie), false);
+        events.clear();
+        auto blocked = clipName(true);
+        fs::copy_file(movie, blocked);
+        const auto blockedClip = clips() / blocked.filename();
+        HANDLE mainLock = CreateFileW(blocked.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        require(mainLock != INVALID_HANDLE_VALUE, "cannot lock the main draft");
+        host.result = Result{blocked, "磁盘空间不足，录制提前结束"};
+        host.endCapture();
+        CloseHandle(mainLock);
+        string blockedPreview;
+        for (const auto& event : events)
+            if (event.value("event", "") == "preview")
+                blockedPreview = event.at("details").value("warning", "");
+        require(isDraft(blocked) && fs::exists(blocked) && !fs::exists(blockedClip) &&
+                    host.current == blocked && !host.compact && IsWindowVisible(host.hwnd) &&
+                    !host.result && host.keyMode == Studio::KeyMode::normal &&
+                    blockedPreview.find("磁盘空间不足，录制提前结束") != string::npos &&
+                    blockedPreview.find("无法保存素材") != string::npos &&
+                    blockedPreview.find("已保存") == string::npos &&
+                    blockedPreview.find("历史") == string::npos,
+                "main save failure was reported as saved or lost its warning");
+        fs::remove(blocked);
+        doc["failures"] = "early warning plus copy failure kept both reasons; save failure stayed unsaved";
         host.display(photo);
         host.receive({{"action", "copy"}, {"name", utf8(photo.filename().native())}});
         verify(photo, pixels, true);

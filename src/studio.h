@@ -37,6 +37,12 @@ class Studio {
     std::unique_ptr<Overlay> overlay;
     std::unique_ptr<Overlay> observer;
     std::optional<Result> observed;
+    struct Delivery {
+        fs::path path;
+        string error;
+        bool saved = false;
+    };
+    Delivery saveAndCopy(const fs::path& file, bool announceHistory);
     void startObserver();
     void endObserver();
     void copyObserved(const fs::path& file);
@@ -88,6 +94,9 @@ class Studio {
     void history(const string& changed = {});
     std::unique_ptr<Overlay> makeOverlay();
 #ifdef CUEFRAME_CHECKS
+    // Test seams: capture outbound events and replace the real tray notification.
+    std::function<void(const json&)> sent;
+    std::function<void(const string&)> observerNotice;
     std::function<void(Overlay&)> seedPicker;
 #endif
     void start(bool record);

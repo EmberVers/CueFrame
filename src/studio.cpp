@@ -44,7 +44,18 @@ static void makeDark(HWND h) {
     if (FAILED(DwmSetWindowAttribute(h, 20, &yes, sizeof(yes))))
         DwmSetWindowAttribute(h, 19, &yes, sizeof(yes));
 }
+static void appendReason(string& reason, const string& extra) {
+    if (extra.empty())
+        return;
+    if (!reason.empty())
+        reason += " · ";
+    reason += extra;
+}
 void Studio::send(const json& j) {
+#ifdef CUEFRAME_CHECKS
+    if (sent)
+        sent(j);
+#endif
     if (!web)
         return;
     web->PostWebMessageAsJson(wide(j.dump(-1, ' ', false, json::error_handler_t::replace)).c_str());
@@ -222,16 +233,35 @@ void Studio::startObserver() {
         });
     observer = std::move(picker);
 }
+Studio::Delivery Studio::saveAndCopy(const fs::path& file, bool announceHistory) {
+    // Save once before publishing the stable path, so a copy failure cannot
+    // trigger a second move or lose the fact that the file entered history.
+    Delivery delivery{file};
+    try {
+        delivery.path = keep(file, false);
+        delivery.saved = true;
+    } catch (const std::exception& e) {
+        delivery.error = e.what();
+        return delivery;
+    }
+    if (announceHistory)
+        send({{"event", "historyChanged"}});
+    try {
+        clipboard.copy(hwnd, delivery.path);
+    } catch (const std::exception& e) {
+        delivery.error = e.what();
+    }
+    return delivery;
+}
 void Studio::copyObserved(const fs::path& file) {
     // This side channel never resolves an open panel, consumes its draft,
     // collapses the launcher or changes which shortcuts the user is testing.
-    auto saved = keep(file, false);
-    send({{"event", "historyChanged"}});
-    try {
-        clipboard.copy(hwnd, saved);
-    } catch (const std::exception&) {
-        throw std::runtime_error("复制失败，旁拍已保存到历史");
-    }
+    auto delivery = saveAndCopy(file, true);
+    // Only a post-save copy failure may claim the capture is already in history.
+    if (!delivery.saved)
+        throw std::runtime_error(delivery.error);
+    if (!delivery.error.empty())
+        throw std::runtime_error("复制失败，旁拍已保存到历史：" + delivery.error);
 }
 void Studio::endObserver() {
     if (!observed)
@@ -245,10 +275,16 @@ void Studio::endObserver() {
         try {
             copyObserved(r.path);
         } catch (const std::exception& e) {
-            r.error = e.what();
+            appendReason(r.error, e.what());
         }
     }
     if (!r.error.empty()) {
+#ifdef CUEFRAME_CHECKS
+        if (observerNotice) {
+            observerNotice(r.error);
+            return;
+        }
+#endif
         NOTIFYICONDATAW n{sizeof(n)};
         n.hWnd = hwnd;
         n.uID = InstanceGate::trayId;
@@ -308,15 +344,10 @@ void Studio::endCapture() {
         observer->showObserver(true);
     bool recorded = result && !result->path.empty();
     if (recorded) {
-        try {
-            // Move once, before advertising the stable filename to Explorer.
-            result->path = keep(result->path, false);
-            clipboard.copy(hwnd, result->path);
-        } catch (const std::exception& e) {
-            if (!result->error.empty())
-                result->error += " · ";
-            result->error += e.what();
-        }
+        // Move once, before advertising the stable filename to Explorer.
+        auto delivery = saveAndCopy(result->path, false);
+        result->path = std::move(delivery.path);
+        appendReason(result->error, delivery.error);
         if (result->error.empty()) {
             result.reset();
             reopening = requestBubble = false;
