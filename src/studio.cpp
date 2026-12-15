@@ -220,8 +220,12 @@ void Studio::start(bool record) {
     if (observer)
         observer->showObserver(true, overlay.get());
 }
+bool Studio::canStartObserver() const {
+    return !observer && webReady && canSwitch() && !updateProcess;
+}
+
 void Studio::startObserver() {
-    if (observer || !webReady || !canSwitch() || updateProcess)
+    if (!canStartObserver())
         return;
     bubbleTip.reset();
     auto picker = makeOverlay();

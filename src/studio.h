@@ -44,6 +44,7 @@ class Studio {
     };
     Delivery saveAndCopy(const fs::path& file, bool announceHistory);
     void startObserver();
+    bool canStartObserver() const;
     void endObserver();
     void copyObserved(const fs::path& file);
     Audition audition;

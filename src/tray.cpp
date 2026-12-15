@@ -46,10 +46,7 @@ HMENU Studio::trayMenu() const {
     if (menu) {
         AppendMenuW(menu, MF_STRING, UINT(TrayChoice::toggle), compact ? L"打开 CueFrame" : L"收起为气泡");
         AppendMenuW(menu,
-                    MF_STRING | ((!observer && (!webReady || !canSwitch() || updateProcess)) ||
-                                         (observer && observer->saving())
-                                     ? MF_GRAYED
-                                     : 0),
+                    MF_STRING | ((observer ? observer->saving() : !canStartObserver()) ? MF_GRAYED : 0),
                     UINT(TrayChoice::observe), observer ? L"结束旁拍" : L"拍摄 CueFrame");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING | ((confirming || waitingAck || observer) ? MF_GRAYED : 0),
