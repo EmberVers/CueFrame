@@ -4,9 +4,6 @@
 #include "region_capture.h"
 namespace cf {
 namespace gd = Gdiplus;
-static constexpr uint32_t palette[] = {0xff573e, 0xffcb49, 0x3dd7aa, 0x549bff, 0xd988ff, 0xffffff, 0x171a22};
-static constexpr const wchar_t* paletteNames[] = {L"珊瑚红", L"金黄", L"薄荷绿", L"天蓝", L"紫色", L"白色", L"黑色"};
-static_assert(std::size(palette) == std::size(paletteNames));
 static constexpr wchar_t overlayClass[] = L"CueFrame.InkSurface";
 static constexpr wchar_t observerClass[] = L"CueFrame.Observer";
 static constexpr Binding shotBinding{MOD_CONTROL | MOD_SHIFT, VK_F11};
@@ -133,7 +130,7 @@ void Overlay::begin(bool video, Settings s, std::function<void(Result)> cb) {
     if (!bar)
         throw std::runtime_error("无法启动录制工具条");
     tip.attach(bar);
-    scale = GetDpiForWindow(rootWnd) / 96.f;
+    toolbar.scale = GetDpiForWindow(rootWnd) / 96.f;
     choose(mouseScreen());
     drawSelection();
     place(rootWnd, world);
@@ -166,34 +163,34 @@ void Overlay::showObserver(bool visible, const Overlay* primary) {
         ShowWindow(rootWnd, SW_HIDE);
     } else {
         place(rootWnd, choice);
-        place(bar, barRect);
+        place(bar, toolbar.barRect);
     }
 }
 void Overlay::raiseObserver() {
     // A new full-screen picker must not bury the only stop button. Leave
     // unrelated applications, menus, pointer capture and keyboard focus alone.
-    if (!IsWindowVisible(bar) || items.empty())
+    if (!IsWindowVisible(bar) || toolbar.items.empty())
         return;
     RECT other{}, overlap{};
-    if (!customBar && subjectBar && IsWindowVisible(subjectBar) && GetWindowRect(subjectBar, &other) &&
-        IntersectRect(&overlap, &barRect, &other)) {
-        const auto bounds = workArea(barRect);
-        const int h = height(barRect), gap = u(gate::gap);
+    if (!toolbar.customBar && subjectBar && IsWindowVisible(subjectBar) && GetWindowRect(subjectBar, &other) &&
+        IntersectRect(&overlap, &toolbar.barRect, &other)) {
+        const auto bounds = workArea(toolbar.barRect);
+        const int h = height(toolbar.barRect), gap = u(gate::gap);
         int top = other.top - h - gap;
         if (top < bounds.top)
             top = other.bottom + gap;
         if (top >= bounds.top && top + h <= bounds.bottom) {
             hint(-1);
-            OffsetRect(&barRect, 0, top - barRect.top);
-            place(bar, barRect);
+            OffsetRect(&toolbar.barRect, 0, top - toolbar.barRect.top);
+            place(bar, toolbar.barRect);
         }
     }
-    POINT at{barRect.right - width(items.back().box) / 2 - u(gate::space), barRect.top + height(barRect) / 2};
+    POINT at{toolbar.barRect.right - width(toolbar.items.back().box) / 2 - u(gate::space), toolbar.barRect.top + height(toolbar.barRect) / 2};
     HWND top = WindowFromPoint(at);
     DWORD pid{};
     if (top && top != bar && top != tip.handle() && GetWindowThreadProcessId(top, &pid) &&
         pid == GetCurrentProcessId())
-        place(bar, barRect);
+        place(bar, toolbar.barRect);
 }
 void Overlay::watch() {
     // Only the initial picker freezes the desktop. From now on the original
@@ -201,7 +198,7 @@ void Overlay::watch() {
     view = View::watching;
     target = nullptr;
     scene.area = choice;
-    scene.ink.dpi = scale;
+    scene.ink.dpi = toolbar.scale;
     drag = false;
     selection.release();
     sheet.release();
@@ -308,26 +305,26 @@ void Overlay::drawSelection() {
         g.SetSmoothingMode(gd::SmoothingModeAntiAlias);
         g.SetTextRenderingHint(gd::TextRenderingHintAntiAliasGridFit);
         gd::SolidBrush dark(gd::Color(translucent(gate::floating, 246)));
-        gd::Pen border(gd::Color(gate::signal), gate::wire * scale);
+        gd::Pen border(gd::Color(gate::signal), gate::wire * toolbar.scale);
         g.DrawRectangle(&border, int(r.left) + 1, int(r.top) + 1, max(0, width(r) - 2), max(0, height(r) - 2));
 
-        rounded(g, dark, float(px), float(py), float(box), float(panel), gate::panelRadius * scale);
+        rounded(g, dark, float(px), float(py), float(box), float(panel), gate::panelRadius * toolbar.scale);
         uint32_t rgb = sheet.pixels[y * sheet.w + x] & 0xffffff;
         wchar_t code[32];
         swprintf_s(code, L"#%06X", rgb);
         gd::SolidBrush dot{gd::Color(rgb | 0xff000000)};
         g.FillEllipse(&dot, px + u(39), py + size + u(41), u(11), u(11));
-        type.draw(g, code, px + u(58), py + size + u(33), u(86), u(24), gate::body * scale, gate::ink, false, false,
+        type.draw(g, code, px + u(58), py + size + u(33), u(86), u(24), gate::body * toolbar.scale, gate::ink, false, false,
                   L"Consolas");
         type.draw(g, std::to_wstring(width(r)) + L" × " + std::to_wstring(height(r)), px, py + size + u(10), box,
-                  u(24), gate::title * scale, gate::strong, true);
+                  u(24), gate::title * toolbar.scale, gate::strong, true);
     }
     int left = px + u(6), top = py + u(6);
     SetStretchBltMode(selection.dc, COLORONCOLOR);
     StretchBlt(selection.dc, left, top, size, size, sheet.dc, x - 7, y - 7, 15, 15, SRCCOPY);
     {
         gd::Graphics g(selection.dc);
-        gd::Pen pen(gd::Color(gate::signal), gate::wire * scale);
+        gd::Pen pen(gd::Color(gate::signal), gate::wire * toolbar.scale);
         gd::Pen line(gd::Color(translucent(gate::strong, 186)), 1.f);
         int a = left + z * 7, b = top + z * 7;
         g.DrawLine(&line, a + z / 2, top, a + z / 2, b);
@@ -354,7 +351,7 @@ void Overlay::confirm() {
     frozenStart = !wantVideo;
     scene.area = choice;
     scene.window = follow ? target : nullptr;
-    scene.ink.dpi = scale;
+    scene.ink.dpi = toolbar.scale;
     scene.ink.active = wantVideo ? Tool::pointer : Tool::pen;
     scene.still = std::make_shared<Surface>();
     scene.still->crop(sheet, local(choice, world));
@@ -380,13 +377,13 @@ void Overlay::park() {
     commitTap();
     completingTap = false;
     parkedSelection = true;
-    paletteOpen = false;
+    toolbar.paletteOpen = false;
     shade.reset();
     hint(-1);
     if (GetCapture() == rootWnd || GetCapture() == bar)
         ReleaseCapture();
     scene.ink.end(now());
-    down = hover = -1;
+    toolbar.down = toolbar.hover = -1;
     edge = 0;
     ShowWindow(bar, SW_HIDE);
     ShowWindow(rootWnd, SW_HIDE);
@@ -398,7 +395,7 @@ void Overlay::resume() {
     shade.showBehind(rootWnd, world);
     paintBoard();
     place(rootWnd, choice);
-    customBar = false;
+    toolbar.customBar = false;
     layout();
     SetForegroundWindow(rootWnd);
     SetFocus(rootWnd);
@@ -409,19 +406,19 @@ void Overlay::revealTools() {
     // Keep the captured area, tool, pause state and clock unchanged.
     auto pt = mouseScreen();
     auto wa = workArea(rect(pt.x, pt.y, 1, 1));
-    const int w = width(barRect), h = height(barRect);
+    const int w = width(toolbar.barRect), h = height(toolbar.barRect);
     const int x = clamp<int>(pt.x - w / 2, wa.left, max<LONG>(wa.left, wa.right - w));
     const int y = clamp<int>(pt.y + u(18), wa.top, max<LONG>(wa.top, wa.bottom - h));
-    barRect = rect(x, y, w, h);
-    customBar = true;
+    toolbar.barRect = rect(x, y, w, h);
+    toolbar.customBar = true;
     hint(-1);
-    place(bar, barRect);
+    place(bar, toolbar.barRect);
     paintBar();
 }
 void Overlay::selectAgain() {
     tap.reset();
     completingTap = false;
-    paletteOpen = false;
+    toolbar.paletteOpen = false;
     shade.reset();
     hint(-1);
     ShowWindow(bar, SW_HIDE);
@@ -430,7 +427,7 @@ void Overlay::selectAgain() {
     view = View::selection;
     scene.ink = Ink{};
     scene.still.reset();
-    customBar = false;
+    toolbar.customBar = false;
     choose(mouseScreen());
     drawSelection();
     place(rootWnd, world);
@@ -471,503 +468,72 @@ int Overlay::handleAt(POINT p) {
 }
 
 bool Overlay::dismissPalette() {
-    if (!paletteOpen)
+    if (!toolbar.paletteOpen)
         return false;
-    paletteOpen = false;
+    toolbar.paletteOpen = false;
     layout();
     return true;
 }
 
 RECT Overlay::noticeBounds() const {
-    if (!noticeUntil || now() >= noticeUntil)
-        return {};
-    if (subject)
-        return {};
-    // Keep elapsed time, freeze, pause and stop visible and usable throughout a take.
-    if (view == View::recording && dividers.size() >= 2)
-        return {dividers.front(), 0, dividers.back(), strip.h};
-    return rect(0, 0, strip.w, strip.h);
+    return toolbar.noticeBounds(model());
 }
 
-SIZE Overlay::measureTools(float factor) {
-    items.clear();
-    dividers.clear();
-    const bool showOptions = view == View::ready && wantVideo;
-    scale = factor;
-    int x = u(gate::space + gate::lineWidth), h = u(gate::button + 2 * (gate::space + gate::lineWidth)),
-        button = u(gate::button);
-    auto add = [&](Cmd c, const wchar_t* text, const wchar_t* tipText, int n = 0) {
-        int w = n ? u(n) : button;
-        items.push_back({c, rect(x, u(gate::space + gate::lineWidth), w, button), tipText, text});
-        x += w + u(2);
-    };
-    auto group = [&]() {
-        dividers.push_back(x + (u(gate::gap) - u(2)) / 2);
-        x += u(gate::gap);
-    };
-    add(Cmd::grip, L"", L"拖动工具条", 16);
-    if (subject) {
-        const bool standby = view == View::watching;
-        add(Cmd::level, L"", L"旁拍范围", standby ? 106 : 156);
-        group();
-        if (standby) {
-            add(Cmd::microphone, L"", config.mic ? L"关闭旁录麦克风" : L"打开旁录麦克风");
-            add(Cmd::systemSound, L"", config.system ? L"关闭旁录系统声音" : L"打开旁录系统声音");
-            group();
-        }
-        add(Cmd::png, L"", shotKey ? L"复制旁拍截图   Ctrl+Shift+F11" : L"复制旁拍截图");
-        if (standby) {
-            add(Cmd::record, L"", L"开始旁录");
-            add(Cmd::close, L"", L"关闭旁拍");
-        } else {
-            add(Cmd::pause, L"", L"暂停旁录");
-            add(Cmd::stop, L"", L"结束旁录并复制 MP4");
-        }
-        return {x - u(2) + u(gate::space + gate::lineWidth), h};
+ToolbarModel Overlay::model() const {
+    ToolbarModel model;
+    model.mode = view;
+    model.observer = subject != nullptr;
+    model.video = wantVideo;
+    model.shotKey = shotKey;
+    model.target = target != nullptr;
+    model.follow = follow;
+    model.includeBar = includeToolbar;
+    model.frozenStart = frozenStart;
+    model.paused = scene.paused;
+    model.still = scene.still != nullptr;
+    model.hasInk = !scene.ink.strokes.empty();
+    model.active = scene.ink.active;
+    model.selectionWidth = width(choice);
+    model.selectionHeight = height(choice);
+    if (recorder) {
+        model.meter.present = true;
+        model.meter.ready = recorder->meter.ready.load();
+        model.meter.silent = recorder->meter.silent.load();
+        model.meter.elapsed = recorder->meter.elapsed.load();
+        model.meter.level = recorder->meter.level.load();
     }
-    add(Cmd::level, L"",
-        view == View::ready ? (target ? L"切换跟随窗口与固定区域" : L"固定选区 · 拖边缘微调，方向键移动")
-                            : L"录制时长与麦克风电平",
-        view == View::ready ? 112 : 116);
-    group();
-    const auto toolCount = (view == View::ready && !wantVideo) ? 5 : 7;
-    const int step = button + u(2);
-    auto withKey = [&](const wchar_t* name, int n) {
-        auto key = bindings[n].caption();
-        return wstring(name) + (key.empty() ? L"" : L"   " + key);
-    };
-    if (paletteOpen) {
-        // Reuse the ink slots. Neither the strip nor its recording controls
-        // move, and the palette never needs a second window on top of a video.
-        int start = x;
-        for (size_t i = 0; i < std::size(palette); ++i) {
-            int right = start + int((i + 1) * toolCount * step / std::size(palette));
-            items.push_back({Cmd::chooseColor, rect(x, u(gate::space + gate::lineWidth), right - x - u(2), button),
-                             paletteNames[i], L"", int(i)});
-            x = right;
-        }
-    } else {
-        add(Cmd::point, L"", view == View::ready ? L"移动选区" : L"操作桌面 · 冻结时只指示");
-        add(Cmd::pen, L"", withKey(L"画笔", 5).c_str());
-        add(Cmd::arrow, L"", L"箭头");
-        add(Cmd::box, L"", L"方框");
-        add(Cmd::marker, L"", L"荧光笔");
-        if (toolCount == 7) {
-            add(Cmd::laser, L"", L"临时笔 · 3 秒渐隐");
-            add(Cmd::lens, L"", L"局部放大");
-        }
-    }
-    add(Cmd::color, L"", paletteOpen ? L"收起调色板" : L"画笔颜色");
-    group();
-    add(Cmd::undo, L"", L"撤销最后一笔");
-    add(Cmd::erase, L"", L"清空所有标注");
-    group();
-    if (showOptions) {
-        add(Cmd::microphone, L"", config.mic ? L"关闭麦克风" : L"打开麦克风");
-        add(Cmd::systemSound, L"", config.system ? L"关闭系统声音" : L"打开系统声音");
-        x += u(36);
-        for (auto cmd : {Cmd::fps15, Cmd::fps30, Cmd::fps45, Cmd::fps60}) {
-            const auto label = std::to_wstring(frameRate(cmd));
-            add(cmd, label.c_str(), (L"本次录制 · " + label + L" FPS").c_str(), 31);
-        }
-        group();
-    }
-    if (view == View::ready) {
-        add(Cmd::reselect, L"", L"重新选择区域");
-        if (wantVideo) {
-            add(Cmd::includeBar, L"", L"录入工具栏");
-            add(Cmd::freeze, L"", L"冻结画面");
-        }
-        add(Cmd::record, L"", wantVideo ? L"开始录制" : L"录制截图讲解");
-        if (!wantVideo)
-            add(Cmd::png, L"", L"复制 PNG · 双击选区或 Enter");
-        add(Cmd::close, L"", L"取消 · Esc");
-    } else {
-        add(Cmd::includeBar, L"", L"录入工具栏");
-        add(Cmd::freeze, L"", L"冻结画面");
-        add(Cmd::pause, L"", L"暂停录制");
-        add(Cmd::stop, L"", withKey(L"完成录制", 4).c_str());
-    }
-    return {x - u(2) + u(gate::space + gate::lineWidth), h};
+    model.mic = config.mic;
+    model.system = config.system;
+    model.fps = config.fps;
+    model.bindings = bindings;
+    return model;
 }
+
 SIZE Overlay::fitTools(int available, float factor) {
-    // Each button is rounded separately at fractional DPI. Fit the same
-    // rectangles we use for painting and hit testing, including the palette.
-    auto size = measureTools(factor);
-    const int limit = available - 2 * gate::gap;
-    while (size.cx > limit && scale > .55f) {
-        size = measureTools(max(.55f, min(scale - .01f, scale * limit / size.cx)));
-    }
-    return size;
+    return toolbar.fit(model(), available, factor);
 }
+
 void Overlay::layout() {
     hint(-1);
-    hover = down = -1;
+    toolbar.resetInteraction();
     const auto work = workArea(choice);
-    const auto size = fitTools(width(work), GetDpiForWindow(rootWnd) / 96.f);
-    const int w = size.cx, h = size.cy;
-    int left = choice.left + (width(choice) - w) / 2;
-    int top = choice.bottom + u(10);
-    if (top + h > work.bottom)
-        top = choice.top - h - u(10);
-    if (top < work.top)
-        top = subject ? choice.top + u(16) : choice.bottom - h - u(16);
-    // Show the strip in its recorded position if there is room. Keep a
-    // manually placed or oversized toolbar fully usable outside the frame.
-    if (includeToolbar && view == View::recording && (top >= choice.bottom || top + h <= choice.top) &&
-        width(choice) >= w + 2 * u(gate::gap) &&
-        height(choice) >= 3 * h)
-        top = choice.bottom - h - u(gate::gap);
-    if (customBar) {
-        left = barRect.left;
-        top = barRect.top;
-    }
-    barRect = rect(clamp<int>(left, work.left, max<long>(work.left, work.right - w)),
-                   clamp<int>(top, work.top, max<long>(work.top, work.bottom - h)), w, h);
-    strip.resize(w, h);
+    toolbar.arrange(model(), choice, work, GetDpiForWindow(rootWnd) / 96.f);
     paintBar();
+    const int w = toolbar.strip.w, h = toolbar.strip.h;
     SetWindowRgn(bar, CreateRoundRectRgn(0, 0, w + 1, h + 1, u(4 * gate::radius), u(4 * gate::radius)), TRUE);
-    place(bar, barRect);
+    place(bar, toolbar.barRect);
     UpdateWindow(bar);
 }
+
 void Overlay::paintBar() {
-    if (!strip.dc)
+    if (!toolbar.strip.dc)
         return;
-    gd::Graphics g(strip.dc);
-    g.SetSmoothingMode(gd::SmoothingModeAntiAlias);
-    g.SetTextRenderingHint(gd::TextRenderingHintAntiAliasGridFit);
-    g.Clear(gate::edge);
-    gd::SolidBrush barFill(gate::floating);
-    rounded(g, barFill, 1.f, 1.f, float(strip.w - 2), float(strip.h - 2), float(2 * gate::radius) * scale);
-    gd::SolidBrush accent(gate::signal), muted(gate::edge), levelFill(gate::signal), hoverB(gate::buttonHover),
-        activeB(gate::highlight), pressB(gate::buttonPressed), mainHover(gate::signalHover);
-    gd::Pen separator(gate::edge, float(gate::lineWidth));
-    if (view == View::saving) {
-        type.draw(g, L"正在保存并检查录制…", 0, 0, strip.w, strip.h, gate::body * scale, gate::strong);
-        InvalidateRect(bar, nullptr, FALSE);
-        return;
-    }
-    for (int at : dividers)
-        g.DrawLine(&separator, at, strip.h / 2 - u(10), at, strip.h / 2 + u(10));
-    bool freeze = view == View::ready ? frozenStart : scene.still != nullptr;
-    bool pause = scene.paused;
-    for (int j = 0; j < int(items.size()); ++j) {
-        auto& item = items[j];
-        Cmd id = item.id;
-        auto r = item.box;
-        int x = r.left, y = r.top, w = width(r), h = height(r), cx = x + w / 2, cy = y + h / 2;
-        if (int rateChoice = frameRate(id)) {
-            if (id == Cmd::fps15) {
-                type.draw(g, L"FPS", x - u(35), y, u(32), h, gate::fine * scale, gate::subtle, true);
-                auto total = 4 * w + 3 * u(2);
-                gd::SolidBrush track(gate::control);
-                rounded(g, track, float(x - u(2)), float(cy - u(13)), float(total + u(4)), float(u(26)),
-                        gate::radius * scale);
-            }
-            bool selected = rateChoice == config.fps;
-            if (selected || hover == j) {
-                gd::SolidBrush tile(selected ? gate::highlight : gate::buttonHover);
-                rounded(g, tile, float(x), float(cy - u(11)), float(w), float(u(22)), gate::radius * scale);
-            }
-            type.draw(g, item.text, x, y, w, h, gate::body * scale, selected ? gate::signal : gate::ink, selected);
-            continue;
-        }
-        bool active = (id == Cmd::color && paletteOpen) || (id == Cmd::microphone && config.mic) ||
-                      (id == Cmd::systemSound && config.system) ||
-                      (id == Cmd::point && scene.ink.active == Tool::pointer) ||
-                      (id == Cmd::pen && scene.ink.active == Tool::pen) ||
-                      (id == Cmd::arrow && scene.ink.active == Tool::arrow) ||
-                      (id == Cmd::box && scene.ink.active == Tool::box) ||
-                      (id == Cmd::marker && scene.ink.active == Tool::marker) ||
-                      (id == Cmd::laser && scene.ink.active == Tool::laser) ||
-                      (id == Cmd::lens && scene.ink.active == Tool::lens) || (id == Cmd::freeze && freeze) ||
-                      (id == Cmd::includeBar && includeToolbar) || (id == Cmd::pause && pause);
-        bool primary = (id == Cmd::record && wantVideo) || id == Cmd::stop || (id == Cmd::png && !subject);
-        bool dim = disabled(id);
-        const bool passive = id == Cmd::level && (view != View::ready || !target);
-        if (!dim && !passive && (active || primary || hover == j))
-            rounded(g,
-                    primary  ? (down == j    ? pressB
-                                : hover == j ? mainHover
-                                             : accent)
-                    : active ? activeB
-                             : hoverB,
-                    float(x), float(y), float(w), float(h), scale * gate::radius);
-        uint32_t fg = dim          ? gate::disabled
-                      : primary    ? gate::onSignal
-                      : active     ? gate::signal
-                      : hover == j ? gate::strong
-                                   : gate::ink;
-        gd::Pen p(gd::Color(fg), 1.4f * scale);
-        p.SetStartCap(gd::LineCapRound);
-        p.SetEndCap(gd::LineCapRound);
-        p.SetLineJoin(gd::LineJoinRound);
-        gd::SolidBrush solid{gd::Color(fg)};
-        auto line = [&](float a, float b, float c, float d) {
-            g.DrawLine(&p, cx + a * scale, cy + b * scale, cx + c * scale, cy + d * scale);
-        };
-        auto ring = [&](int r) { g.DrawEllipse(&p, cx - u(r), cy - u(r), u(2 * r), u(2 * r)); };
-        switch (id) {
-        case Cmd::includeBar: {
-            const float dx = 9 * scale, dy = 8.5f * scale;
-            for (float sign : {-1.f, 1.f})
-                g.DrawBezier(&p, cx - dx, float(cy), cx - dx * .45f, cy + sign * dy,
-                             cx + dx * .45f, cy + sign * dy, cx + dx, float(cy));
-            if (includeToolbar)
-                g.FillEllipse(&solid, cx - 3.f * scale, cy - 3.f * scale, 6.f * scale, 6.f * scale);
-            else {
-                ring(3);
-                gd::Pen gap(gd::Color(hover == j ? gate::buttonHover : gate::floating), 4.f * scale);
-                g.DrawLine(&gap, cx - dx, cy - dy, cx + dx, cy + dy);
-                line(-9, -8.5f, 9, 8.5f);
-            }
-            break;
-        }
-        case Cmd::microphone:
-            g.DrawArc(&p, cx - u(3), cy - u(9), u(6), u(6), 180, 180);
-            g.DrawArc(&p, cx - u(3), cy - u(3), u(6), u(6), 0, 180);
-            line(-3, -6, -3, 0);
-            line(3, -6, 3, 0);
-            g.DrawArc(&p, cx - u(6), cy - u(6), u(12), u(12), 0, 180);
-            line(0, 6, 0, 9);
-            line(-3, 9, 3, 9);
-            if (!config.mic)
-                line(-8, -8, 8, 8);
-            break;
-        case Cmd::systemSound:
-            line(-8, -3, -5, -3);
-            line(-8, -3, -8, 3);
-            line(-8, 3, -5, 3);
-            line(-5, -3, -1, -7);
-            line(-5, 3, -1, 7);
-            line(-1, -7, -1, 7);
-            if (config.system) {
-                g.DrawArc(&p, cx - u(5), cy - u(5), u(10), u(10), -45, 90);
-                g.DrawArc(&p, cx - u(8), cy - u(9), u(18), u(18), -42, 84);
-            } else {
-                line(3, -3, 8, 3);
-                line(3, 3, 8, -3);
-            }
-            break;
-        case Cmd::grip:
-            for (int row = -1; row <= 1; ++row)
-                for (int col : {-1, 1})
-                    g.FillEllipse(&muted, cx + u(col * 2 - 1), cy + u(row * 5 - 1), u(2.5f), u(2.5f));
-            break;
-        case Cmd::level: {
-            if (view == View::watching) {
-                type.draw(g, L"旁拍", x, y, w, h - u(14), gate::body * scale, gate::signal, true);
-                auto size = std::to_wstring(width(choice)) + L" × " + std::to_wstring(height(choice));
-                type.draw(g, size, x, y + u(18), w, h - u(18), gate::fine * scale, gate::subtle);
-            } else if (view == View::ready) {
-                wstring info = std::to_wstring(width(choice)) + L" × " + std::to_wstring(height(choice));
-                type.draw(g, info, x, y, w, h - u(14), gate::body * scale, gate::strong, true);
-                type.draw(g, follow ? L"跟随窗口" : L"固定区域", x, y + u(18), w, h - u(18), gate::fine * scale,
-                          gate::subtle);
-            } else if (recorder) {
-                if (subject) {
-                    type.draw(g, L"旁录", x, y, u(36), h, gate::body * scale, gate::signal, true);
-                    x += u(40);
-                }
-                auto& met = recorder->meter;
-                int sec = int(met.elapsed / second);
-                wchar_t buf[30]{};
-                swprintf_s(buf, L"%02d:%02d", sec / 60, sec % 60);
-                if (!met.ready)
-                    wcscpy_s(buf, L"准备中");
-                if (pause) {
-                    g.FillRectangle(&solid, x + u(3), cy - u(4), u(2), u(8));
-                    g.FillRectangle(&solid, x + u(8), cy - u(4), u(2), u(8));
-                } else
-                    g.FillEllipse(&accent, x + u(3), cy - u(4), u(8), u(8));
-                type.draw(g, buf, x + u(14), y, u(60), h, 14 * scale, gate::strong, true);
-                if (config.mic || config.system) {
-                    const int lit =
-                        pause ? 0 : clamp(int((20 * log10f(max(0.0001f, float(met.level))) + 49) / 8), 0, 6);
-                    for (int k = 0; k < 6; ++k) {
-                        int hh = u(4 + 2 * k);
-                        g.FillRectangle(k < lit ? &levelFill : &muted, x + u(81 + k * 5), cy - hh / 2, u(2.5f), hh);
-                    }
-                } else {
-                    cx = x + u(95);
-                    line(-8, -3, -5, -3);
-                    line(-8, -3, -8, 3);
-                    line(-8, 3, -5, 3);
-                    line(-5, -3, -1, -7);
-                    line(-5, 3, -1, 7);
-                    line(-1, -7, -1, 7);
-                    line(3, -3, 8, 3);
-                    line(3, 3, 8, -3);
-                }
-            }
-            break;
-        }
-        case Cmd::point:
-            line(-6, -8, 7, 2);
-            line(7, 2, 1, 2);
-            line(1, 2, 4, 8);
-            line(-6, -8, -5, 7);
-            line(-5, 7, -1, 3);
-            break;
-        case Cmd::pen:
-            line(-7, 7, -5, 1);
-            line(-5, 1, 4, -8);
-            line(4, -8, 8, -4);
-            line(8, -4, -1, 5);
-            line(-1, 5, -7, 7);
-            line(1, -5, 5, -1);
-            break;
-        case Cmd::arrow:
-            line(-7, 7, 7, -7);
-            line(-2, -7, 7, -7);
-            line(7, -7, 7, 2);
-            break;
-        case Cmd::box:
-            g.DrawRectangle(&p, cx - u(8), cy - u(6), u(16), u(12));
-            break;
-        case Cmd::marker:
-            line(-5, 1, 4, -8);
-            line(-5, 1, -1, 5);
-            line(-1, 5, 8, -4);
-            line(4, -8, 8, -4);
-            line(-5, 2, -7, 5);
-            line(-8, 8, 5, 8);
-            break;
-        case Cmd::laser:
-            ring(4);
-            line(0, -8, 0, -6);
-            line(-8, 0, -6, 0);
-            line(0, 6, 0, 8);
-            line(6, 0, 8, 0);
-            break;
-        case Cmd::lens:
-            g.DrawEllipse(&p, cx - u(8), cy - u(8), u(12), u(12));
-            line(3, 3, 8, 8);
-            line(-5, -2, 1, -2);
-            line(-2, 1, -2, -5);
-            break;
-        case Cmd::color: {
-            // A painter's palette with a flat ink sample below it. Keep
-            // round record symbols exclusive to capture and its live status.
-            auto path = g.Save();
-            g.TranslateTransform(float(cx), float(cy - 2 * scale));
-            g.ScaleTransform(scale, scale);
-            gd::Pen edge(gd::Color(fg), 1.4f);
-            gd::GraphicsPath shape;
-            shape.AddBezier(-8.f, 0.f, -8.f, -9.f, 3.f, -10.f, 7.f, -4.f);
-            shape.AddBezier(7.f, -4.f, 10.f, 0.f, 6.f, 4.f, 3.f, 2.f);
-            shape.AddBezier(3.f, 2.f, 0.f, 0.f, -1.f, 3.f, 1.f, 5.f);
-            shape.AddBezier(1.f, 5.f, 3.f, 9.f, -8.f, 7.f, -8.f, 0.f);
-            g.DrawPath(&edge, &shape);
-            for (auto pt : {POINT{-5, 0}, POINT{-3, -4}, POINT{1, -5}, POINT{5, -2}})
-                g.FillEllipse(&solid, pt.x - 1.1f, pt.y - 1.1f, 2.2f, 2.2f);
-            g.Restore(path);
-            gd::SolidBrush ink(gd::Color(dim ? gate::disabled : (palette[swatch] | 0xff000000)));
-            rounded(g, muted, cx - 10 * scale, cy + 6 * scale, 20 * scale, 5 * scale, 2 * scale);
-            rounded(g, ink, cx - 9 * scale, cy + 7 * scale, 18 * scale, 3 * scale, scale);
-            break;
-        }
-        case Cmd::chooseColor: {
-            const bool chosen = item.sample == swatch;
-            const auto tone = palette[item.sample];
-            gd::SolidBrush chip(gd::Color(tone | 0xff000000));
-            rounded(g, chosen ? solid : muted, cx - 10 * scale, cy - 10 * scale, 20 * scale, 20 * scale, 5 * scale);
-            rounded(g, chip, cx - 9 * scale, cy - 9 * scale, 18 * scale, 18 * scale, 4 * scale);
-            if (chosen) {
-                p.SetWidth(2 * scale);
-                p.SetColor(gd::Color(item.sample == 6 ? gate::strong : gate::onSignal));
-                line(-4, 0, -1, 3);
-                line(-1, 3, 4, -3);
-            }
-            break;
-        }
-        case Cmd::undo:
-            line(-7, -3, -2, -8);
-            line(-7, -3, -2, 2);
-            line(-7, -3, 2, -3);
-            g.DrawArc(&p, cx - u(3), cy - u(3), u(10), u(10), -90, 180);
-            line(2, 7, -4, 7);
-            break;
-        case Cmd::erase:
-            line(-7, -5, 7, -5);
-            line(-2, -8, 2, -8);
-            line(-5, -2, -4, 7);
-            line(-4, 7, 4, 7);
-            line(4, 7, 5, -2);
-            line(0, -1, 0, 4);
-            break;
-        case Cmd::close:
-            line(-5, -5, 5, 5);
-            line(-5, 5, 5, -5);
-            break;
-        case Cmd::pause:
-            if (pause) {
-                line(-4, -7, 6, 0);
-                line(6, 0, -4, 7);
-                line(-4, 7, -4, -7);
-            } else {
-                p.SetWidth(3 * scale);
-                line(-3, -6, -3, 6);
-                line(3, -6, 3, 6);
-            }
-            break;
-        case Cmd::reselect:
-            // Broken corners distinguish selecting an area from drawing a box.
-            for (int a : {-1, 1})
-                for (int b : {-1, 1}) {
-                    line(8 * a, 3 * b, 8 * a, 7 * b);
-                    line(8 * a, 7 * b, 4 * a, 7 * b);
-                }
-            line(-3, 0, 3, 0);
-            line(0, -3, 0, 3);
-            break;
-        case Cmd::freeze:
-            for (int i = 0; i < 6; i++) {
-                float a = i * 3.14159265f / 3;
-                float dx = sinf(a), dy = cosf(a);
-                line(0, 0, 9 * dx, 9 * dy);
-                for (int side : {-1, 1})
-                    line(5 * dx, 5 * dy, 7 * dx + side * 2.4f * dy, 7 * dy - side * 2.4f * dx);
-            }
-            break;
-        case Cmd::record: {
-            p.SetWidth(1.7f * scale);
-            ring(9);
-            gd::SolidBrush recordDot(primary ? gate::onSignal : gate::danger);
-            g.FillEllipse(&recordDot, cx - 5.5f * scale, cy - 5.5f * scale, 11 * scale, 11 * scale);
-            break;
-        }
-        case Cmd::png:
-            line(-9, -5, -4, -5);
-            line(-4, -5, -2, -8);
-            line(-2, -8, 2, -8);
-            line(2, -8, 4, -5);
-            line(4, -5, 9, -5);
-            line(9, -5, 9, 7);
-            line(9, 7, -9, 7);
-            line(-9, 7, -9, -5);
-            g.DrawEllipse(&p, cx - 4 * scale, cy - 3 * scale, 8 * scale, 8 * scale);
-            break;
-        case Cmd::stop:
-            rounded(g, solid, cx - 6 * scale, cy - 6 * scale, 12 * scale, 12 * scale, 2 * scale);
-            break;
-        default:
-            break;
-        }
-    }
-    if (auto area = noticeBounds(); width(area) > 0) {
-        rounded(g, muted, float(area.left + u(4)), 5 * scale, float(width(area) - u(8)), float(strip.h - u(10)),
-                gate::radius * scale);
-        type.draw(g, wide(notice), area.left, 0, width(area), strip.h, gate::body * scale, gate::signalHover);
-    }
-    if (includeToolbar && view == View::recording) {
-        g.Flush(gd::FlushIntentionSync);
+    if (toolbar.paint(model(), type))
         publishToolbar();
-    }
     InvalidateRect(bar, nullptr, FALSE);
 }
 void Overlay::publishToolbar() {
-    if (!includeToolbar || view != View::recording || !strip.dc)
+    if (!includeToolbar || view != View::recording || !toolbar.strip.dc)
         return;
     // Reuse the backing DIBs. The current scene and the encoder can each
     // retain one snapshot, so never repaint either of those two in place.
@@ -978,10 +544,10 @@ void Overlay::publishToolbar() {
     auto& frame = *slot;
     if (!frame)
         frame = std::make_shared<ToolbarFrame>();
-    frame->bounds = barRect;
+    frame->bounds = toolbar.barRect;
     frame->selection = choice;
-    frame->dpi = scale;
-    frame->strip.copy(strip);
+    frame->dpi = toolbar.scale;
+    frame->strip.copy(toolbar.strip);
     if (tip.handle() && IsWindowVisible(tip.handle()) && GetWindowRect(tip.handle(), &frame->hintBounds))
         frame->hint.copy(tip.bitmap());
     else
@@ -989,119 +555,51 @@ void Overlay::publishToolbar() {
     frame->pointer = {-1, -1};
     frame->pressed = false;
     POINT at = mouseScreen();
-    if (config.cursor && PtInRect(&barRect, at)) {
-        frame->pointer = {at.x - barRect.left, at.y - barRect.top};
-        frame->pressed = down >= 0;
+    if (config.cursor && PtInRect(&toolbar.barRect, at)) {
+        frame->pointer = {at.x - toolbar.barRect.left, at.y - toolbar.barRect.top};
+        frame->pressed = toolbar.down >= 0;
     }
     std::lock_guard guard(scene.lock);
     scene.toolbar = frame;
 }
-int Overlay::frameRate(Cmd cmd) {
-    switch (cmd) {
-    case Cmd::fps15:
-        return 15;
-    case Cmd::fps30:
-        return 30;
-    case Cmd::fps45:
-        return 45;
-    case Cmd::fps60:
-        return 60;
-    default:
-        return 0;
-    }
+int Overlay::frameRate(Cmd command) {
+    return Toolbar::frameRate(command);
 }
 bool Overlay::disabled(Cmd command) const {
-    if (view == View::saving)
-        return true;
-    if (scene.paused && !(subject && command == Cmd::png) && command != Cmd::includeBar &&
-        command != Cmd::pause && command != Cmd::stop &&
-        command != Cmd::grip && command != Cmd::level)
-        return true;
-    return (command == Cmd::undo || command == Cmd::erase) && scene.ink.strokes.empty();
+    return toolbar.disabled(model(), command);
 }
 wstring Overlay::tooltip(const Item& item) const {
-    const bool preparing = view == View::ready;
-    auto keyed = [&](wstring text, int n) {
-        auto key = bindings[n].caption();
-        return key.empty() ? text : text + L"   " + key;
-    };
-    switch (item.id) {
-    case Cmd::includeBar:
-        return includeToolbar ? L"不录入工具栏" : L"录入工具栏";
-    case Cmd::record: {
-        wstring text = subject     ? L"开始旁录 · " + std::to_wstring(config.fps) + L" FPS"
-                       : wantVideo ? L"开始录制"
-                                   : L"录制截图讲解";
-        text += config.mic ? (config.system ? L" · 麦克风和系统声音" : L" · 麦克风")
-                           : (config.system ? L" · 仅系统声音" : L" · 静音");
-        return wantVideo && !subject ? text + L"   Enter" : text;
-    }
-    case Cmd::freeze:
-        if (preparing)
-            return frozenStart ? L"从实时画面开始录制" : L"以冻结画面开始录制";
-        return keyed(scene.still ? L"恢复实时画面" : L"冻结画面", 2);
-    case Cmd::pause:
-        if (subject)
-            return scene.paused ? L"继续旁录" : L"暂停旁录";
-        return keyed(scene.paused ? L"继续录制" : L"暂停录制", 3);
-    case Cmd::level:
-        if (view == View::watching)
-            return L"只拍框内 · 可直接操作 CueFrame";
-        if (preparing) {
-            if (target)
-                return follow ? L"切换为固定区域" : L"切换为跟随窗口";
-            return item.tip;
-        }
-        if (scene.paused)
-            return L"已暂停";
-        if (config.mic && recorder && recorder->meter.silent)
-            return L"麦克风暂时没有输入";
-        return config.mic ? (config.system ? L"麦克风电平 · 系统声音已开启" : L"麦克风电平")
-                          : (config.system ? L"仅录系统声音" : L"静音录制");
-    case Cmd::color:
-        if (!paletteOpen)
-            return wstring(L"画笔颜色 · ") + paletteNames[swatch];
-        break;
-    default:
-        break;
-    }
-    return item.tip;
+    return toolbar.tooltip(model(), item);
 }
 int Overlay::hit(POINT p) {
-    auto covered = noticeBounds();
-    if (PtInRect(&covered, p))
-        return -1;
-    for (int i = 0; i < int(items.size()); ++i)
-        if (PtInRect(&items[i].box, p) && !disabled(items[i].id))
-            return i;
-    return -1;
+    return toolbar.hit(model(), p);
 }
 void Overlay::hint(int index) {
     if (bar)
         KillTimer(bar, hintTimer);
-    if (index < 0 || index >= int(items.size())) {
+    if (index < 0 || index >= int(toolbar.items.size())) {
         bool shown = tip.handle() && IsWindowVisible(tip.handle());
         tip.hide();
         if (shown)
             publishToolbar();
         return;
     }
-    const auto& item = items[index];
-    tip.show(tooltip(item), barRect, barRect.left + item.box.left + width(item.box) / 2);
+    const auto& item = toolbar.items[index];
+    tip.show(tooltip(item), toolbar.barRect, toolbar.barRect.left + item.box.left + width(item.box) / 2);
     publishToolbar();
 }
 void Overlay::notify(string text) {
     hint(-1);
-    hover = down = -1;
+    toolbar.hover = toolbar.down = -1;
     dismissPalette();
     if (subject) {
-        tip.show(wide(text), barRect, barRect.left + width(barRect) / 2);
+        tip.show(wide(text), toolbar.barRect, toolbar.barRect.left + width(toolbar.barRect) / 2);
         SetTimer(bar, hintTimer, 1800, nullptr);
         paintBar();
         return;
     }
-    notice = std::move(text);
-    noticeUntil = now() + second * 17 / 10;
+    toolbar.notice = std::move(text);
+    toolbar.noticeUntil = now() + second * 17 / 10;
     paintBar();
 }
 
@@ -1135,7 +633,7 @@ void Overlay::paintBoard() {
                         : scene.paused      ? gate::accent
                         : solid             ? gate::signalHover
                                             : translucent(gate::signal, 175));
-        gd::Pen border(color, view == View::ready ? 2.5f * scale : 2.f * scale);
+        gd::Pen border(color, view == View::ready ? 2.5f * toolbar.scale : 2.f * toolbar.scale);
         g.DrawRectangle(&border, 0, 0, w - 1, h - 1);
         if (view == View::ready) {
             gd::SolidBrush handle(color);
@@ -1231,7 +729,7 @@ bool Overlay::nearTap(POINT p, POINT start) const {
 void Overlay::commitTap() {
     auto click = std::exchange(tap, std::nullopt);
     if (click && click->due && click->mark && ready()) {
-        scene.ink.begin(click->at, palette[swatch]);
+        scene.ink.begin(click->at, toolbar.palette[toolbar.swatch]);
         scene.ink.end(now());
         paintBar();
         paintBoard();
@@ -1240,7 +738,7 @@ void Overlay::commitTap() {
 void Overlay::dragTap() {
     auto click = std::exchange(tap, std::nullopt);
     if (click->mark)
-        scene.ink.begin(click->at, palette[swatch]);
+        scene.ink.begin(click->at, toolbar.palette[toolbar.swatch]);
     else if (scene.ink.active == Tool::pointer) {
         edge = 16;
         was = choice;
@@ -1270,7 +768,7 @@ void Overlay::action(Cmd c, int sample) {
             std::lock_guard guard(scene.lock);
             scene.toolbar.reset();
         }
-        if (view == View::recording && !customBar)
+        if (view == View::recording && !toolbar.customBar)
             layout();
         else
             paintBar();
@@ -1278,11 +776,11 @@ void Overlay::action(Cmd c, int sample) {
     }
     if (c == Cmd::color || c == Cmd::chooseColor) {
         if (c == Cmd::chooseColor) {
-            if (!paletteOpen || sample < 0 || sample >= int(std::size(palette)))
+            if (!toolbar.paletteOpen || sample < 0 || sample >= int(std::size(Toolbar::palette)))
                 return;
-            swatch = sample;
+            toolbar.swatch = sample;
         }
-        paletteOpen = !paletteOpen;
+        toolbar.paletteOpen = !toolbar.paletteOpen;
         layout();
         return;
     }
@@ -1468,8 +966,8 @@ void Overlay::track() {
             layout();
             updateInput();
             paintBoard();
-            notice = problem;
-            noticeUntil = now() + second * 4;
+            toolbar.notice = problem;
+            toolbar.noticeUntil = now() + second * 4;
             paintBar();
             return;
         }
@@ -1513,14 +1011,14 @@ void Overlay::track() {
                 scene.area = choice = r;
             }
             paintBoard();
-            if (!customBar)
+            if (!toolbar.customBar)
                 layout();
         }
     }
     auto point = mouseScreen();
     bool moved = point.x != mouse.x || point.y != mouse.y;
     mouse = point;
-    if (!scene.ink.pressing && (PtInRect(&barRect, point) || !PtInRect(&choice, point))) {
+    if (!scene.ink.pressing && (PtInRect(&toolbar.barRect, point) || !PtInRect(&choice, point))) {
         cursorPos({-1, -1});
     } else if (!scene.ink.pressing)
         cursorPos({point.x - choice.left, point.y - choice.top});
@@ -1537,7 +1035,7 @@ void Overlay::track() {
         paintBoard();
     if (ticks % 4 == 0)
         paintBar();
-    else if (includeToolbar && moved && PtInRect(&barRect, point))
+    else if (includeToolbar && moved && PtInRect(&toolbar.barRect, point))
         publishToolbar();
 }
 void Overlay::pauseForLock() {
@@ -1639,7 +1137,7 @@ LRESULT CALLBACK Overlay::dispatch(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     } catch (const std::exception& e) {
         if (self->recorder) {
             self->requestClose();
-            self->notice = e.what();
+            self->toolbar.notice = e.what();
         } else
             self->finish({{}, e.what()});
         return 0;
@@ -1675,7 +1173,7 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         LPCWSTR id = IDC_CROSS;
         if (tools) {
             const int at = hit(q);
-            const bool info = at >= 0 && items[at].id == Cmd::level && (view != View::ready || !target);
+            const bool info = at >= 0 && toolbar.items[at].id == Cmd::level && (view != View::ready || !target);
             id = at < 0 || info ? IDC_ARROW : at == 0 ? IDC_SIZEALL : IDC_HAND;
         } else if (view != View::selection) {
             switch (handleAt(q)) {
@@ -1705,7 +1203,7 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_PAINT: {
         PAINTSTRUCT ps{};
         HDC dc = BeginPaint(h, &ps);
-        auto& s = tools ? strip : view == View::ready ? layer : selection;
+        auto& s = tools ? toolbar.strip : view == View::ready ? layer : selection;
         if (s.dc)
             BitBlt(dc, 0, 0, s.w, s.h, s.dc, 0, 0, SRCCOPY);
         EndPaint(h, &ps);
@@ -1715,7 +1213,7 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == timerId)
             track();
         else if (tools && wp == hintTimer)
-            hint(hover);
+            hint(toolbar.hover);
         return 0;
     case WM_HOTKEY:
         if (subject) {
@@ -1750,7 +1248,7 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         completingTap = false;
         return 0;
     case WM_LBUTTONDBLCLK:
-        if (!tools && ready() && tap && tap->due && !paletteOpen && !handleAt(p)) {
+        if (!tools && ready() && tap && tap->due && !toolbar.paletteOpen && !handleAt(p)) {
             completingTap = true;
             origin = p;
             SetCapture(h);
@@ -1763,14 +1261,14 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         const auto covered = noticeBounds();
         if ((tools && PtInRect(&covered, p)) || (view == View::ready && width(covered) > 0)) {
-            down = -1;
-            noticeUntil = 0;
+            toolbar.down = -1;
+            toolbar.noticeUntil = 0;
             paintBar();
             return 0;
         }
         SetCapture(h);
         if (tools) {
-            down = hit(p);
+            toolbar.down = hit(p);
             paintBar();
             grip = p;
             hint(-1);
@@ -1798,30 +1296,30 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         {
             std::lock_guard guard(scene.lock);
-            scene.ink.begin(p, palette[swatch]);
+            scene.ink.begin(p, toolbar.palette[toolbar.swatch]);
         }
         paintBoard();
         return 0;
     }
     case WM_MOUSEMOVE: {
         if (tools) {
-            if (down == 0 && GetCapture() == bar) {
+            if (toolbar.down == 0 && GetCapture() == bar) {
                 POINT q = eventScreen();
                 auto wa = workArea(rect(q.x, q.y, 1, 1));
-                int w = width(barRect), ht = height(barRect);
-                barRect = rect(clamp<int>(q.x - grip.x, wa.left, max<LONG>(wa.left, wa.right - w)),
+                int w = width(toolbar.barRect), ht = height(toolbar.barRect);
+                toolbar.barRect = rect(clamp<int>(q.x - grip.x, wa.left, max<LONG>(wa.left, wa.right - w)),
                                clamp<int>(q.y - grip.y, wa.top, max<LONG>(wa.top, wa.bottom - ht)), w, ht);
-                customBar = true;
-                place(bar, barRect);
+                toolbar.customBar = true;
+                place(bar, toolbar.barRect);
                 publishToolbar();
                 return 0;
             }
             int i = hit(p);
-            if (i != hover) {
-                hover = i;
+            if (i != toolbar.hover) {
+                toolbar.hover = i;
                 paintBar();
                 hint(-1);
-                if (i >= 0 && down < 0)
+                if (i >= 0 && toolbar.down < 0)
                     SetTimer(bar, hintTimer, gate::tipDelay, nullptr);
                 TRACKMOUSEEVENT tr{sizeof(tr), TME_LEAVE, h};
                 TrackMouseEvent(&tr);
@@ -1872,7 +1370,7 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_MOUSELEAVE:
         if (tools) {
-            hover = -1;
+            toolbar.hover = -1;
             hint(-1);
             paintBar();
         }
@@ -1894,9 +1392,9 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             resumeDrag();
         }
         if (tools) {
-            int wasDown = std::exchange(down, -1);
+            int wasDown = std::exchange(toolbar.down, -1);
             if (wasDown > 0 && wasDown == hit(p))
-                action(items[wasDown].id, items[wasDown].sample);
+                action(toolbar.items[wasDown].id, toolbar.items[wasDown].sample);
             return 0;
         }
         if (view == View::selection) {

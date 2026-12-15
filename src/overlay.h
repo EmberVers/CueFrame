@@ -3,6 +3,7 @@
 #include "keys.h"
 #include "capture_type.h"
 #include "tool_hint.h"
+#include "toolbar.h"
 namespace cf {
 struct Result {
     fs::path path;
@@ -46,43 +47,9 @@ class Overlay {
 
   private:
     friend struct Harness;
-    enum class View { selection, ready, watching, recording, saving };
-    enum class Cmd {
-        grip,
-        level,
-        point,
-        pen,
-        arrow,
-        box,
-        marker,
-        laser,
-        lens,
-        color,
-        chooseColor,
-        undo,
-        erase,
-        includeBar,
-        freeze,
-        pause,
-        stop,
-        record,
-        png,
-        close,
-        reselect,
-        microphone,
-        systemSound,
-        fps15,
-        fps30,
-        fps45,
-        fps60
-    };
-    struct Item {
-        Cmd id;
-        RECT box;
-        wstring tip;
-        wstring text;
-        int sample = -1;
-    };
+    using View = ToolbarMode;
+    using Cmd = ToolbarCommand;
+    using Item = ToolbarItem;
     struct Candidate {
         HWND hwnd;
         RECT area;
@@ -102,14 +69,13 @@ class Overlay {
     void raiseObserver();
     std::array<HWND, 3> surfaces() const { return {rootWnd, bar, tip.handle()}; }
     ToolHint tip;
-    Surface sheet, selection, layer, strip, preview;
+    Surface sheet, selection, layer;
+    Toolbar toolbar;
+    Surface preview;
     SelectionShade shade;
     Scene scene;
     std::unique_ptr<Recorder> recorder;
     vector<Candidate> windows;
-    vector<Item> items;
-    vector<int> dividers;
-    bool paletteOpen = false;
     bool includeToolbar = false;
     std::array<std::shared_ptr<ToolbarFrame>, 3> toolbarFrames;
     void publishToolbar();
@@ -126,26 +92,24 @@ class Overlay {
     void commitTap();
     void dragTap();
     void resumeDrag();
-    bool drag = false, wantVideo = true, follow = false, closing = false, customBar = false;
+    bool drag = false, wantVideo = true, follow = false, closing = false;
     bool frozenStart = false, visibleBoard = true, parkedSelection = false;
-    int edge = 0, hover = -1, down = -1, ticks = 0, swatch = 0;
+    int edge = 0, ticks = 0;
     std::array<bool, 4> keys{};
     Bindings bindings = getBindings();
     POINT origin{}, mouse{}, grip{};
-    RECT world{}, choice{}, was{}, barRect{};
+    RECT world{}, choice{}, was{};
     HWND target = nullptr;
-    float scale = 1;
-    string notice;
-    Tick noticeUntil = 0, pausedAt = 0;
+    Tick pausedAt = 0;
     void setPaused(bool pause);
-    int u(float v) const { return int(std::round(v * scale)); }
+    int u(float v) const { return toolbar.u(v); }
+    ToolbarModel model() const;
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     LRESULT handle(HWND, UINT, WPARAM, LPARAM);
     void choose(POINT pos);
     void drawSelection();
     void confirm();
     void selectAgain();
-    SIZE measureTools(float factor);
     SIZE fitTools(int available, float factor);
     void layout();
     bool dismissPalette();

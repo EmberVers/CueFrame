@@ -1,17 +1,8 @@
 #pragma once
 #include "audio.h"
 #include "media.h"
+#include "recording_frame.h"
 namespace cf {
-// Immutable copies of the rendered controls. Never expand a desktop read to
-// include the strip, even if the user drags it onto another monitor.
-struct ToolbarFrame {
-    Surface strip, hint;
-    RECT selection{}, bounds{}, hintBounds{};
-    POINT pointer{-1, -1};
-    float dpi = 1;
-    bool pressed = false;
-    void paint(Surface& dst, bool cursor) const;
-};
 struct Scene {
     std::mutex lock;
     Ink ink;

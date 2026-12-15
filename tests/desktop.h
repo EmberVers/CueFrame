@@ -181,16 +181,16 @@ struct Harness {
         require(open(), "could not reopen from the bubble");
         ShowWindow(host, SW_HIDE);
         auto click = [](Overlay& picker, Overlay::Cmd cmd, int sample = -1, bool covered = false) {
-            auto it = std::find_if(picker.items.begin(), picker.items.end(),
+            auto it = std::find_if(picker.toolbar.items.begin(), picker.toolbar.items.end(),
                                    [&](auto& v) { return v.id == cmd && (sample < 0 || v.sample == sample); });
-            require(it != picker.items.end(), "missing toolbar action");
+            require(it != picker.toolbar.items.end(), "missing toolbar action");
             auto bounds = it->box;
             POINT p{(bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2};
             int id = picker.hit(p);
             if (covered)
                 require(id < 0, "an obscured button was still clickable");
             else
-                require(id >= 0 && picker.items[id].id == cmd && (sample < 0 || picker.items[id].sample == sample),
+                require(id >= 0 && picker.toolbar.items[id].id == cmd && (sample < 0 || picker.toolbar.items[id].sample == sample),
                         "toolbar hit mismatch");
             SendMessageW(picker.bar, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(p.x, p.y));
             SendMessageW(picker.bar, WM_LBUTTONUP, 0, MAKELPARAM(p.x, p.y));
@@ -198,14 +198,14 @@ struct Harness {
         auto checkBarSwitch = [](Overlay& picker, bool enabled = false) {
             using Cmd = Overlay::Cmd;
             auto isSwitch = [](const auto& item) { return item.id == Cmd::includeBar; };
-            const auto count = std::count_if(picker.items.begin(), picker.items.end(), isSwitch);
+            const auto count = std::count_if(picker.toolbar.items.begin(), picker.toolbar.items.end(), isSwitch);
             if (picker.subject || (picker.ready() && !picker.wantVideo)) {
                 require(count == 0, "toolbar capture offered on a screenshot or observer");
                 return;
             }
             require(count == 1, "missing or duplicate toolbar capture switch");
-            auto item = std::find_if(picker.items.begin(), picker.items.end(), isSwitch);
-            require(item + 1 != picker.items.end() && (item + 1)->id == Cmd::freeze && item->text.empty() &&
+            auto item = std::find_if(picker.toolbar.items.begin(), picker.toolbar.items.end(), isSwitch);
+            require(item + 1 != picker.toolbar.items.end() && (item + 1)->id == Cmd::freeze && item->text.empty() &&
                         picker.tooltip(*item) == (enabled ? L"不录入工具栏" : L"录入工具栏"),
                     "toolbar capture icon or tooltip incorrect");
             GdiFlush();
@@ -213,7 +213,7 @@ struct Harness {
             const auto box = item->box;
             for (int y = box.top; y < box.bottom; ++y)
                 for (int x = box.left; x < box.right; ++x) {
-                    auto pixel = picker.strip.pixels[y * picker.strip.w + x];
+                    auto pixel = picker.toolbar.strip.pixels[y * picker.toolbar.strip.w + x];
                     int red = (pixel >> 16) & 255, green = (pixel >> 8) & 255, blue = pixel & 255;
                     warm += red > 150 && red - green > 45 && green - blue > 20;
                 }
@@ -222,37 +222,37 @@ struct Harness {
         auto colors = [&](Overlay& picker, const wchar_t* filename) {
             using Cmd = Overlay::Cmd;
             const auto active = picker.scene.ink.active;
-            const auto color = picker.swatch;
-            const auto area = picker.choice, bar = picker.barRect;
+            const auto color = picker.toolbar.swatch;
+            const auto area = picker.choice, bar = picker.toolbar.barRect;
             auto primary = [&]() {
                 auto cmd = !picker.ready() ? Cmd::stop : picker.wantVideo ? Cmd::record : Cmd::png;
                 auto button =
-                    std::find_if(picker.items.begin(), picker.items.end(), [&](auto& v) { return v.id == cmd; });
-                require(button != picker.items.end(), "palette lost the primary action");
+                    std::find_if(picker.toolbar.items.begin(), picker.toolbar.items.end(), [&](auto& v) { return v.id == cmd; });
+                require(button != picker.toolbar.items.end(), "palette lost the primary action");
                 return button->box;
             };
             const auto before = primary();
             click(picker, Cmd::color);
             auto after = primary();
-            require(picker.paletteOpen && EqualRect(&bar, &picker.barRect) && EqualRect(&before, &after) &&
+            require(picker.toolbar.paletteOpen && EqualRect(&bar, &picker.toolbar.barRect) && EqualRect(&before, &after) &&
                         EqualRect(&area, &picker.choice),
                     "palette moved toolbar, primary button or selection");
-            require(std::count_if(picker.items.begin(), picker.items.end(),
+            require(std::count_if(picker.toolbar.items.begin(), picker.toolbar.items.end(),
                                   [](const auto& v) { return v.id == Cmd::chooseColor; }) == 7,
                     "palette incomplete");
-            picker.strip.png(dir / filename);
+            picker.toolbar.strip.png(dir / filename);
             SendMessageW(picker.rootWnd, WM_KEYDOWN, VK_ESCAPE, 1);
             SendMessageW(picker.rootWnd, WM_KEYDOWN, VK_ESCAPE, (1LL << 30) | 1);
             SendMessageW(picker.rootWnd, WM_KEYUP, VK_ESCAPE, 1);
-            require(!picker.paletteOpen && picker.running() && !picker.closing && picker.swatch == color,
+            require(!picker.toolbar.paletteOpen && picker.running() && !picker.closing && picker.toolbar.swatch == color,
                     "Esc closed the selection or changed the ink");
             click(picker, Cmd::color);
             SendMessageW(picker.bar, WM_RBUTTONUP, 0, MAKELPARAM(24, 12));
-            require(!picker.paletteOpen && picker.scene.ink.active == active && EqualRect(&area, &picker.choice),
+            require(!picker.toolbar.paletteOpen && picker.scene.ink.active == active && EqualRect(&area, &picker.choice),
                     "right-click on the palette changed the current tool or selection");
             click(picker, Cmd::color);
             click(picker, Cmd::chooseColor, 3);
-            require(!picker.paletteOpen && picker.swatch == 3 && picker.scene.ink.active == active,
+            require(!picker.toolbar.paletteOpen && picker.toolbar.swatch == 3 && picker.scene.ink.active == active,
                     "ink choice lost");
         };
         auto select = [](Overlay& picker, POINT from, POINT to) {
@@ -271,7 +271,7 @@ struct Harness {
         // Text can disappear independently of the button and its hit box.
         auto checkNumbers = [](Overlay& picker) {
             GdiFlush();
-            for (const auto& item : picker.items) {
+            for (const auto& item : picker.toolbar.items) {
                 const int fps = Overlay::frameRate(item.id);
                 if (item.id != Overlay::Cmd::level && !fps)
                     continue;
@@ -287,7 +287,7 @@ struct Harness {
                 int lit = 0;
                 for (int y = r.top; y < r.bottom; y++)
                     for (int x = r.left; x < r.right; x++)
-                        if (((picker.strip.pixels[y * picker.strip.w + x] >> 16) & 255) > 125)
+                        if (((picker.toolbar.strip.pixels[y * picker.toolbar.strip.w + x] >> 16) & 255) > 125)
                             lit++;
                 require(lit >= 5, fps ? "missing frame rate text" : "missing size or timer text");
             }
@@ -319,7 +319,7 @@ struct Harness {
             GetWindowRect(picker.rootWnd, &b);
             require(EqualRect(&b, &picker.choice), "selected window size mismatch");
             GetWindowRect(picker.bar, &b);
-            require(EqualRect(&b, &picker.barRect), "toolbar size mismatch");
+            require(EqualRect(&b, &picker.toolbar.barRect), "toolbar size mismatch");
             auto work = workArea(picker.choice);
             require(b.left >= work.left && b.right <= work.right && b.top >= work.top && b.bottom <= work.bottom,
                     "toolbar off screen");
@@ -334,13 +334,13 @@ struct Harness {
             ReleaseDC(picker.rootWnd, dc);
             constexpr auto signal = RGB((gate::signal >> 16) & 255, (gate::signal >> 8) & 255, gate::signal & 255);
             require(actual == signal, "WM_PAINT missed the handle");
-            if (picker.noticeUntil <= now()) {
+            if (picker.toolbar.noticeUntil <= now()) {
                 checkNumbers(picker);
                 checkBarSwitch(picker);
                 auto cmd = picker.wantVideo ? Overlay::Cmd::record : Overlay::Cmd::png;
-                auto button = std::find_if(picker.items.begin(), picker.items.end(),
+                auto button = std::find_if(picker.toolbar.items.begin(), picker.toolbar.items.end(),
                                            [&](auto& item) { return item.id == cmd; });
-                require(button != picker.items.end(), "primary action missing");
+                require(button != picker.toolbar.items.end(), "primary action missing");
                 UpdateWindow(picker.bar);
                 dc = GetDC(picker.bar);
                 actual = GetPixel(dc, button->box.left + picker.u(5), button->box.top + picker.u(6));
@@ -379,7 +379,7 @@ struct Harness {
             click(watcher, Cmd::systemSound);
             require(watcher.config.mic && watcher.config.system && !owner.config.mic && !owner.config.system,
                     "observer changed default audio settings");
-            watcher.strip.png(dir / L"observer.png");
+            watcher.toolbar.strip.png(dir / L"observer.png");
             click(watcher, Cmd::microphone);
             click(watcher, Cmd::systemSound);
             owner.start(false);
@@ -397,7 +397,7 @@ struct Harness {
             // toolbar as the frozen test image. Live filtering is verified by --affinity.
             watcher.frozenStart = true;
             watcher.scene.still = std::make_shared<Surface>();
-            watcher.scene.still->copy(primary.strip);
+            watcher.scene.still->copy(primary.toolbar.strip);
             fs::path captured;
             watcher.copyShot = [&](const fs::path& shot) { captured = shot; };
             click(watcher, Cmd::record);
@@ -416,9 +416,9 @@ struct Harness {
             }
             watcher.paintBar();
             checkBarSwitch(watcher);
-            watcher.strip.png(dir / L"observing.png");
+            watcher.toolbar.strip.png(dir / L"observing.png");
             click(watcher, Cmd::png);
-            primary.strip.png(dir / L"observed-source.png");
+            primary.toolbar.strip.png(dir / L"observed-source.png");
             require(isDraft(captured) && readFile(captured) == readFile(dir / L"observed-source.png"),
                     "the observer camera missed the original toolbar");
             discard(captured);
@@ -465,10 +465,10 @@ struct Harness {
             RECT intersection{};
             auto separate = [&] {
                 require(main.ready() && EqualRect(&main.choice, &full.choice) &&
-                            !IntersectRect(&intersection, &main.barRect, &full.barRect),
+                            !IntersectRect(&intersection, &main.toolbar.barRect, &full.toolbar.barRect),
                         "observer obscured original full-screen controls");
                 for (auto* picker : {&full, &main}) {
-                    for (auto& item : picker->items) {
+                    for (auto& item : picker->toolbar.items) {
                         if (picker->disabled(item.id))
                             continue;
                         POINT center{(item.box.left + item.box.right) / 2, (item.box.top + item.box.bottom) / 2};
@@ -479,7 +479,7 @@ struct Harness {
                 }
             };
             separate();
-            OffsetRect(&full.barRect, main.barRect.left - full.barRect.left, main.barRect.top - full.barRect.top);
+            OffsetRect(&full.toolbar.barRect, main.toolbar.barRect.left - full.toolbar.barRect.left, main.toolbar.barRect.top - full.toolbar.barRect.top);
             full.showObserver(true, &main);
             full.raiseObserver();
             separate();
@@ -516,9 +516,9 @@ struct Harness {
             for (int available : {640, 768, 960, 1024, 1280, 1440, 1920}) {
                 for (float dpi : {1.f, 1.25f, 1.5f, 2.f}) {
                     auto size = picker.fitTools(available, dpi);
-                    require(size.cx <= available && picker.scale <= dpi, "toolbar extends past work area");
-                    for (size_t i = 0; i < picker.items.size(); ++i) {
-                        const auto& item = picker.items[i];
+                    require(size.cx <= available && picker.toolbar.scale <= dpi, "toolbar extends past work area");
+                    for (size_t i = 0; i < picker.toolbar.items.size(); ++i) {
+                        const auto& item = picker.toolbar.items[i];
                         const auto box = item.box;
                         require(box.left >= 0 && box.right <= size.cx && box.top >= 0 && box.bottom <= size.cy,
                                 "command outside toolbar");
@@ -532,11 +532,11 @@ struct Harness {
             picker.layout();
             visibleReady(picker);
             doc["toolbarSizes"] = 28;
-            auto primary = std::find_if(picker.items.begin(), picker.items.end(),
+            auto primary = std::find_if(picker.toolbar.items.begin(), picker.toolbar.items.end(),
                                         [](const auto& item) { return item.id == Overlay::Cmd::record; });
-            require(primary != picker.items.end(), "missing record command");
+            require(primary != picker.toolbar.items.end(), "missing record command");
             auto beforeHint = picker.choice;
-            picker.hint(int(primary - picker.items.begin()));
+            picker.hint(int(primary - picker.toolbar.items.begin()));
             require(IsWindowVisible(picker.tip.handle()), "missing recording hint");
             SendMessageW(picker.rootWnd, WM_KEYDOWN, VK_ESCAPE, 1);
             require(!owner.result && !IsWindowVisible(picker.tip.handle()) && EqualRect(&picker.choice, &beforeHint),
@@ -568,14 +568,14 @@ struct Harness {
                                        {AC_SRC_OVER, 0, opacity, 0}),
                             "missing shade preview");
                 auto& a = picker.choice;
-                auto& b = picker.barRect;
+                auto& b = picker.toolbar.barRect;
                 BitBlt(preview.dc, a.left, a.top, width(a), height(a), picker.layer.dc, 0, 0, SRCCOPY);
                 auto clip = CreateRectRgn(0, 0, 0, 0);
                 GetWindowRgn(picker.bar, clip);
                 OffsetRgn(clip, b.left, b.top);
                 SelectClipRgn(preview.dc, clip);
                 DeleteObject(clip);
-                BitBlt(preview.dc, b.left, b.top, width(b), height(b), picker.strip.dc, 0, 0, SRCCOPY);
+                BitBlt(preview.dc, b.left, b.top, width(b), height(b), picker.toolbar.strip.dc, 0, 0, SRCCOPY);
                 SelectClipRgn(preview.dc, nullptr);
                 preview.png(dir / (dim ? L"outside-dimmed.png" : L"outside-original.png"));
             }
@@ -619,7 +619,7 @@ struct Harness {
                     "the pen did not draw in the selected color");
             click(shot, Overlay::Cmd::color);
             SendMessageW(shot.rootWnd, WM_RBUTTONUP, 0, MAKELPARAM(60, 60));
-            require(shot.ready() && !shot.paletteOpen && shot.scene.ink.active == Tool::pen &&
+            require(shot.ready() && !shot.toolbar.paletteOpen && shot.scene.ink.active == Tool::pen &&
                         shot.scene.ink.strokes.size() == 1,
                     "dismissal discarded a marked-up selection");
             SendMessageW(shot.bar, WM_RBUTTONUP, 0, 0);
@@ -703,7 +703,7 @@ struct Harness {
         owner.overlay->begin(false, c, [&](Result result) { owner.result = std::move(result); });
         select(*owner.overlay, {468, 314}, {100, 100});
         visibleReady(*owner.overlay);
-        owner.overlay->strip.png(dir / L"ready-shot.png");
+        owner.overlay->toolbar.strip.png(dir / L"ready-shot.png");
         click(*owner.overlay, Overlay::Cmd::reselect);
         require(owner.overlay->selecting() && !IsWindowVisible(owner.overlay->bar) && !owner.overlay->shade.handle(),
                 "reselect did not return to picker");
@@ -801,7 +801,7 @@ struct Harness {
                 DispatchMessageW(&msg);
             Sleep(2);
         }
-        require(!called && !o.recorder && o.ready() && !o.notice.empty() && o.scene.ink.strokes.size() == 1 &&
+        require(!called && !o.recorder && o.ready() && !o.toolbar.notice.empty() && o.scene.ink.strokes.size() == 1 &&
                     o.config.fps == 60 && EqualRect(&o.choice, &shown),
                 "failed start lost the selection, options or ink");
         visibleReady(o);
@@ -830,7 +830,7 @@ struct Harness {
         click(o, Overlay::Cmd::systemSound);
         require(o.config.mic && o.config.system, "recording options did not toggle");
         checkNumbers(o);
-        o.strip.png(dir / L"ready.png");
+        o.toolbar.strip.png(dir / L"ready.png");
         colors(o, L"palette-ready.png");
         click(o, Overlay::Cmd::color);
         click(o, Overlay::Cmd::chooseColor, 0);
@@ -893,18 +893,18 @@ struct Harness {
                             "wake interrupted recording");
                     o.action(Overlay::Cmd::box);
                     checkNumbers(o);
-                    o.strip.png(dir / L"recording.png");
+                    o.toolbar.strip.png(dir / L"recording.png");
                     colors(o, L"palette-live.png");
                     o.notify("部分快捷键已被占用，可使用工具条");
-                    o.strip.png(dir / L"live-notice.png");
-                    for (const auto& item : o.items) {
+                    o.toolbar.strip.png(dir / L"live-notice.png");
+                    for (const auto& item : o.toolbar.items) {
                         if (item.id == Overlay::Cmd::pause || item.id == Overlay::Cmd::stop ||
                             item.id == Overlay::Cmd::freeze)
                             require(o.hit({item.box.left + 1, item.box.top + 1}) >= 0,
                                     "live notice obscured recording controls");
                     }
                     click(o, Overlay::Cmd::color, -1, true);
-                    require(!o.paletteOpen && !o.noticeUntil, "notice dismissal activated the covered palette");
+                    require(!o.toolbar.paletteOpen && !o.toolbar.noticeUntil, "notice dismissal activated the covered palette");
                     doc["noticeKeepsStop"] = true;
                     SendMessageW(o.rootWnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(140, 150));
                     SendMessageW(o.rootWnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(460, 280));
@@ -919,14 +919,14 @@ struct Harness {
                     doc["recordingRestored"] = true;
                     require(o.scene.ink.strokes.size() == 1 && o.scene.ink.strokes.front().color == 0x549bff,
                             "wrong live ink");
-                    for (const auto& item : o.items) {
+                    for (const auto& item : o.toolbar.items) {
                         if (item.id == Overlay::Cmd::color || item.id == Overlay::Cmd::erase ||
                             item.id == Overlay::Cmd::freeze) {
                             require(o.disabled(item.id) && o.hit({item.box.left + 1, item.box.top + 1}) < 0,
                                     "inactive tool still interactive");
                         }
                     }
-                    o.strip.png(dir / L"paused.png");
+                    o.toolbar.strip.png(dir / L"paused.png");
                     doc["palette"] = true;
                     o.action(Overlay::Cmd::erase);
                     o.action(Overlay::Cmd::freeze);
@@ -985,7 +985,7 @@ struct Harness {
                 checkBarSwitch(picker, on);
             };
             toggle(true);
-            picker.strip.png(dir / L"toolbar-ready-on.png");
+            picker.toolbar.strip.png(dir / L"toolbar-ready-on.png");
             if (!preEnabled)
                 toggle(false);
             click(picker, Cmd::freeze);
@@ -993,18 +993,18 @@ struct Harness {
                         !picker.config.system && !picker.config.cursor,
                     "toolbar test must record only the synthetic image");
             click(picker, Cmd::record);
-            require(picker.recorder && picker.scene.still && width(picker.barRect) > width(picker.choice),
+            require(picker.recorder && picker.scene.still && width(picker.toolbar.barRect) > width(picker.choice),
                     "test needs a recording narrower than its toolbar");
             auto dragOutside = [&](bool above) {
-                auto box = picker.items.front().box;
+                auto box = picker.toolbar.items.front().box;
                 POINT grip{(box.left + box.right) / 2, (box.top + box.bottom) / 2};
                 const auto start = MAKELPARAM(grip.x, grip.y);
-                const auto y = above ? work.top + 2 : work.bottom - height(picker.barRect) - 2;
+                const auto y = above ? work.top + 2 : work.bottom - height(picker.toolbar.barRect) - 2;
                 SendMessageW(picker.bar, WM_LBUTTONDOWN, MK_LBUTTON, start);
-                SendMessageW(picker.bar, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(grip.x, y - picker.barRect.top + grip.y));
+                SendMessageW(picker.bar, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(grip.x, y - picker.toolbar.barRect.top + grip.y));
                 SendMessageW(picker.bar, WM_LBUTTONUP, 0, start);
                 RECT actual{};
-                require(picker.customBar && GetWindowRect(picker.bar, &actual) && EqualRect(&actual, &picker.barRect) &&
+                require(picker.toolbar.customBar && GetWindowRect(picker.bar, &actual) && EqualRect(&actual, &picker.toolbar.barRect) &&
                             (above ? actual.bottom <= picker.choice.top : actual.top >= picker.choice.bottom),
                         "could not drag toolbar outside the selected area");
             };
@@ -1022,10 +1022,10 @@ struct Harness {
             if (preEnabled) {
                 hold();
                 click(picker, Cmd::color);
-                auto chip = std::find_if(picker.items.begin(), picker.items.end(),
+                auto chip = std::find_if(picker.toolbar.items.begin(), picker.toolbar.items.end(),
                                          [](const auto& item) { return item.id == Cmd::chooseColor && item.sample == 3; });
-                require(chip != picker.items.end(), "missing swatch");
-                picker.hint(int(chip - picker.items.begin()));
+                require(chip != picker.toolbar.items.end(), "missing swatch");
+                picker.hint(int(chip - picker.toolbar.items.begin()));
                 require(IsWindowVisible(picker.tip.handle()), "palette hint did not appear");
                 hold();
                 click(picker, Cmd::chooseColor, 3);
@@ -1036,7 +1036,7 @@ struct Harness {
                 dragOutside(true);
                 hold();
                 toggle(true);
-                picker.strip.png(dir / L"toolbar-live-on.png");
+                picker.toolbar.strip.png(dir / L"toolbar-live-on.png");
                 hold();
                 dragOutside(false);
                 hold();

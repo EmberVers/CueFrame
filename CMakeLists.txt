@@ -12,7 +12,8 @@ target_include_directories(zip_reader SYSTEM PUBLIC ".deps/miniz-3.1.2")
 target_compile_definitions(zip_reader PUBLIC MINIZ_NO_STDIO MINIZ_NO_ARCHIVE_WRITING_APIS MINIZ_NO_ZLIB_APIS MINIZ_NO_ZLIB_COMPATIBLE_NAMES)
 set(webview "${PROJECT_SOURCE_DIR}/.deps/webview2/build/native")
 add_library(core STATIC src/common.cpp src/storage.cpp src/clipboard.cpp src/keys.cpp src/audio.cpp src/media.cpp src/surface.cpp
-    src/window_capture.cpp src/region_capture.cpp src/recorder.cpp src/overlay.cpp src/capture_type.cpp src/tool_hint.cpp)
+    src/window_capture.cpp src/region_capture.cpp src/recorder.cpp src/recording_frame.cpp src/toolbar.cpp src/overlay.cpp
+    src/capture_type.cpp src/tool_hint.cpp)
 target_compile_features(core PUBLIC cxx_std_20)
 target_compile_definitions(core PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
   _WIN32_WINNT=0x0A00 NTDDI_VERSION=0x0A000008 _CRT_SECURE_NO_WARNINGS)
