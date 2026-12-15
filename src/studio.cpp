@@ -1191,8 +1191,12 @@ void Studio::fitFrame() {
         controller->put_Bounds(r);
     }
 }
+bool Studio::canQuitFromTray() const {
+    return !closing && !overlay && !observer && !waitingAck && !confirming;
+}
+
 void Studio::quitFromTray() {
-    if (closing || overlay || observer || waitingAck || confirming)
+    if (!canQuitFromTray())
         return;
     if (isDraft(current)) {
         revealLauncher(false);

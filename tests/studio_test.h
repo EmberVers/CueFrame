@@ -331,7 +331,7 @@ struct StudioProbe {
             return s.compact && IsWindowVisible(window) && !IsIconic(window) && !s.closing &&
                    (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST);
         };
-        auto checkMenu = [&](const wchar_t* label, bool allowed = true) {
+        auto checkMenu = [&](const wchar_t* label, bool quitAllowed = true, bool observeAllowed = true) {
             auto menu = s.trayMenu();
             wchar_t first[80]{}, observe[80]{}, last[80]{};
             GetMenuStringW(menu, 0, first, 80, MF_BYPOSITION);
@@ -342,11 +342,12 @@ struct StudioProbe {
                       wstring(observe) == L"拍摄 CueFrame" &&
                       GetMenuItemID(menu, 3) == UINT(Studio::TrayChoice::quit) && wstring(first) == label &&
                       wstring(last) == L"退出 CueFrame" &&
-                      ((GetMenuState(menu, 3, MF_BYPOSITION) & MF_GRAYED) == 0) == allowed;
+                      ((GetMenuState(menu, 1, MF_BYPOSITION) & MF_GRAYED) == 0) == observeAllowed &&
+                      ((GetMenuState(menu, 3, MF_BYPOSITION) & MF_GRAYED) == 0) == quitAllowed;
             DestroyMenu(menu);
-            require(ok, "tray menu lost the only exit or offered hiding the bubble");
+            require(ok, "tray menu lost exit or observation state or offered hiding the bubble");
         };
-        checkMenu(L"收起为气泡");
+        checkMenu(L"收起为气泡", true, true);
         require(script(s, LR"(!document.querySelector('#exitBtn,#compactBtn') &&
                      document.querySelectorAll('#titlebar button.native').length===1 &&
                      document.querySelector('#titlebar button.native').id==='minBtn')") == true,
@@ -679,7 +680,7 @@ struct StudioProbe {
         require(state.value("state", "") == "selected", "draft delivery not requested");
         auto saved = s.current;
         SendMessageW(window, WM_CLOSE, 0, 0);
-        checkMenu(L"打开 CueFrame", false);
+        checkMenu(L"打开 CueFrame", false, false);
         s.trayChoice(Studio::TrayChoice::quit);
         require(bubbleVisible() && s.waitingAck && s.current == saved, "close or quit disturbed a pending delivery");
         s.receive({{"action", "compact"}, {"value", false}});
@@ -712,6 +713,7 @@ struct StudioProbe {
         require(s.current == draft2 && fs::exists(draft2) &&
                     script(s, L"!document.querySelector('dialog[open]')") == true,
                 "ordinary close discarded work or prompted to save");
+        checkMenu(L"打开 CueFrame", true, false);
         s.trayChoice(Studio::TrayChoice::quit);
         delay(150);
         require(!s.compact && s.quitPending && script(s, L"document.getElementById('decision').open") == true,
@@ -753,6 +755,7 @@ struct StudioProbe {
         delay(140);
         script(s, L"testRow().querySelector('.history-remove').click()");
         spin([&]() { return s.confirming; }, "delete was not confirmed");
+        checkMenu(L"收起为气泡", false, false);
         auto conflict = token();
         writeFile(receipt(conflict), R"({"state":"pending","mode":"home"})");
         require(!s.activate(conflict) && s.ticket == link && fs::exists(old), "delete intercepted by another panel");

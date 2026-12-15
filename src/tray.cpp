@@ -49,8 +49,8 @@ HMENU Studio::trayMenu() const {
                     MF_STRING | ((observer ? observer->saving() : !canStartObserver()) ? MF_GRAYED : 0),
                     UINT(TrayChoice::observe), observer ? L"结束旁拍" : L"拍摄 CueFrame");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu, MF_STRING | ((confirming || waitingAck || observer) ? MF_GRAYED : 0),
-                    UINT(TrayChoice::quit), L"退出 CueFrame");
+        AppendMenuW(menu, MF_STRING | (canQuitFromTray() ? 0 : MF_GRAYED), UINT(TrayChoice::quit),
+                    L"退出 CueFrame");
     }
     return menu;
 }

@@ -20,6 +20,7 @@ class Studio {
     HMENU trayMenu() const;
     void trayChoice(TrayChoice choice);
     void quitFromTray();
+    bool canQuitFromTray() const;
     void trayAction(WPARAM wp, LPARAM lp);
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2> web;
