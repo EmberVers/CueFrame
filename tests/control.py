@@ -66,8 +66,25 @@ try:
         assert current[k]==f"Ctrl+Shift+Alt+F{20+i}"
     assert rpc("cueframe_set_preference",dict(key="gain",value=19))["desktop"]=="updated"
     live("gain",19)
-    cli("settings","set","fps","60")
+    fps=(15,30,45,60)
+    max_edge=(0,1280,1920,2560)
+    mcp.stdin.write(json.dumps({"jsonrpc":"2.0","id":4,"method":"tools/list"}).encode()+b"\n")
+    mcp.stdin.flush()
+    tools=json.loads(mcp.stdout.readline())["result"]["tools"]
+    description=next(t["description"] for t in tools if t["name"]=="cueframe_set_preference")
+    assert f"fps {'/'.join(map(str,fps))}," in description
+    assert f"maxEdge {'/'.join(map(str,max_edge))}," in description
+    for v in fps:
+        cli("settings","set","fps",str(v))
+        assert rpc("cueframe_settings")["settings"]["fps"]==v
+    for v in max_edge:
+        cli("settings","set","maxEdge",str(v))
+        assert rpc("cueframe_settings")["settings"]["maxEdge"]==v
+    before=rpc("cueframe_settings")["settings"]
     cli("settings","set","fps","61",fail=True)
+    cli("settings","set","maxEdge","1921",fail=True)
+    after=rpc("cueframe_settings")["settings"]
+    assert after["fps"]==before["fps"]==fps[-1] and after["maxEdge"]==before["maxEdge"]==max_edge[-1]
     cli("settings","set","system","false")
     cli("settings","set","device","true",fail=True)
     cli("settings","set","retentionDays","30")
