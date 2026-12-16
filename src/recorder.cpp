@@ -190,6 +190,11 @@ void Recorder::start(Scene& state, Settings s, fs::path output, OpenAudio openAu
                                     else
                                         window = std::make_unique<WindowCapture>(hwnd);
                                 } catch (...) {
+                                    // The target can close during resume, just as it can during a frame read.
+                                    if (report.frames && !IsWindow(hwnd)) {
+                                        report.targetClosed = true;
+                                        break;
+                                    }
                                     if (!savedStill)
                                         throw;
                                     {

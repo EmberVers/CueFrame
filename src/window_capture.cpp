@@ -52,8 +52,18 @@ struct WindowCapture::Impl {
             return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, L"GraphicsCapture.dll", &module) != 0;
         }();
         (void)keepModule;
-        check(interop->CreateForWindow(hwnd, winrt::guid_of<cap::GraphicsCaptureItem>(), winrt::put_abi(target)),
-              "无法跟随该窗口，请尝试固定区域");
+        // After a restore Windows can report a valid client area before the
+        // compositor accepts the HWND again. Retry only this transient resume error.
+        const auto deadline = GetTickCount64() + 160;
+        HRESULT opened;
+        for (;;) {
+            opened = interop->CreateForWindow(hwnd, winrt::guid_of<cap::GraphicsCaptureItem>(),
+                                              winrt::put_abi(target));
+            if (opened != E_INVALIDARG || !device || !IsWindow(hwnd) || GetTickCount64() >= deadline)
+                break;
+            Sleep(16);
+        }
+        check(opened, "无法跟随该窗口，请尝试固定区域");
         phase = "窗口尺寸";
         size = target.Size();
         if (size.Width < 1 || size.Height < 1)
