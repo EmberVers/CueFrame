@@ -19,6 +19,7 @@ int Toolbar::frameRate(Cmd cmd) {
 }
 
 SIZE Toolbar::measure(const ToolbarModel& model, float factor) {
+    hideProperty();
     items.clear();
     dividers.clear();
     const bool showOptions = model.ready() && model.video;
@@ -59,36 +60,23 @@ SIZE Toolbar::measure(const ToolbarModel& model, float factor) {
                             : L"录制时长与麦克风电平",
         model.ready() ? 112 : 116);
     group();
-    const auto toolCount = (model.ready() && !model.video) ? 5 : 7;
-    const int step = button + u(2);
     auto withKey = [&](const wchar_t* name, int n) {
         auto key = model.bindings[n].caption();
         return wstring(name) + (key.empty() ? L"" : L"   " + key);
     };
-    if (paletteOpen) {
-        // Reuse the ink slots. Neither the strip nor its recording controls
-        // move, and the palette never needs a second window on top of a video.
-        int start = x;
-        for (size_t i = 0; i < std::size(palette); ++i) {
-            int right = start + int((i + 1) * toolCount * step / std::size(palette));
-            items.push_back({Cmd::chooseColor, rect(x, u(gate::space + gate::lineWidth), right - x - u(2), button),
-                             paletteNames[i], L"", int(i)});
-            x = right;
-        }
-    } else {
-        add(Cmd::point, L"", model.ready() ? L"移动选区" : L"操作桌面 · 冻结时只指示");
-        add(Cmd::pen, L"", withKey(L"画笔", 5).c_str());
-        add(Cmd::arrow, L"", L"箭头");
-        add(Cmd::box, L"", L"方框");
-        add(Cmd::marker, L"", L"荧光笔");
-        if (toolCount == 7) {
-            add(Cmd::laser, L"", L"临时笔 · 3 秒渐隐");
-            add(Cmd::lens, L"", L"局部放大");
-        }
-    }
-    add(Cmd::color, L"", paletteOpen ? L"收起调色板" : L"画笔颜色");
+    add(Cmd::point, L"", model.ready() ? L"移动选区" : L"操作桌面 · 冻结时只指示");
+    add(Cmd::pen, L"", withKey(L"画笔", 5).c_str());
+    add(Cmd::gesture, L"", L"手势识别");
+    if (!model.ready() || model.video)
+        add(Cmd::lens, L"", L"局部放大");
     group();
-    add(Cmd::undo, L"", L"撤销最后一笔");
+    add(Cmd::color, L"", L"画笔颜色");
+    add(Cmd::thickness, L"", L"粗细");
+    add(Cmd::opacity, L"", L"不透明度");
+    add(Cmd::duration, L"", L"持续时间");
+    group();
+    add(Cmd::undo, L"", L"撤销   Ctrl+Z");
+    add(Cmd::redo, L"", L"重做   Ctrl+Y");
     add(Cmd::erase, L"", L"清空所有标注");
     group();
     if (showOptions) {
@@ -122,7 +110,7 @@ SIZE Toolbar::measure(const ToolbarModel& model, float factor) {
 
 SIZE Toolbar::fit(const ToolbarModel& model, int available, float factor) {
     // Each button is rounded separately at fractional DPI. Fit the same
-    // rectangles we use for painting and hit testing, including the palette.
+    // rectangles we use for painting and hit testing.
     auto size = measure(model, factor);
     const int limit = available - 2 * gate::gap;
     while (size.cx > limit && scale > .55f) {
@@ -153,6 +141,7 @@ void Toolbar::arrange(const ToolbarModel& model, RECT choice, RECT work, float d
     barRect = rect(clamp<int>(left, work.left, max<long>(work.left, work.right - w)),
                    clamp<int>(top, work.top, max<long>(work.top, work.bottom - h)), w, h);
     strip.resize(w, h);
+    mainCount = items.size();
 }
 
 bool Toolbar::paint(const ToolbarModel& model, const CaptureType& type) {
@@ -175,7 +164,7 @@ bool Toolbar::paint(const ToolbarModel& model, const CaptureType& type) {
         g.DrawLine(&separator, at, strip.h / 2 - u(10), at, strip.h / 2 + u(10));
     bool freeze = model.ready() ? model.frozenStart : model.still;
     bool pause = model.paused;
-    for (int j = 0; j < int(items.size()); ++j) {
+    for (int j = 0; j < int(mainCount); ++j) {
         auto& item = items[j];
         Cmd id = item.id;
         auto r = item.box;
@@ -196,14 +185,11 @@ bool Toolbar::paint(const ToolbarModel& model, const CaptureType& type) {
             type.draw(g, item.text, x, y, w, h, gate::body * scale, selected ? gate::signal : gate::ink, selected);
             continue;
         }
-        bool active = (id == Cmd::color && paletteOpen) || (id == Cmd::microphone && model.mic) ||
+        bool active = (panel == id) || (id == Cmd::microphone && model.mic) ||
                       (id == Cmd::systemSound && model.system) ||
                       (id == Cmd::point && model.active == Tool::pointer) ||
                       (id == Cmd::pen && model.active == Tool::pen) ||
-                      (id == Cmd::arrow && model.active == Tool::arrow) ||
-                      (id == Cmd::box && model.active == Tool::box) ||
-                      (id == Cmd::marker && model.active == Tool::marker) ||
-                      (id == Cmd::laser && model.active == Tool::laser) ||
+                      (id == Cmd::gesture && model.brush.gestures) ||
                       (id == Cmd::lens && model.active == Tool::lens) || (id == Cmd::freeze && freeze) ||
                       (id == Cmd::includeBar && model.includeBar) || (id == Cmd::pause && pause);
         bool primary = (id == Cmd::record && model.video) || id == Cmd::stop || (id == Cmd::png && !model.observer);
@@ -341,28 +327,39 @@ bool Toolbar::paint(const ToolbarModel& model, const CaptureType& type) {
             line(-1, 5, -7, 7);
             line(1, -5, 5, -1);
             break;
-        case Cmd::arrow:
-            line(-7, 7, 7, -7);
-            line(-2, -7, 7, -7);
-            line(7, -7, 7, 2);
+        case Cmd::gesture: {
+            // A short freehand arc turns into a four-point sparkle.
+            auto state = g.Save();
+            g.TranslateTransform(float(cx), float(cy));
+            g.ScaleTransform(scale, scale);
+            gd::Pen curve(fg, 1.5f);
+            curve.SetStartCap(gd::LineCapRound);
+            curve.SetEndCap(gd::LineCapRound);
+            g.DrawBezier(&curve, -8.f, 7.f, -2.f, 7.f, -8.f, -4.f, -2.f, -3.f);
+            g.DrawBezier(&curve, -2.f, -3.f, 1.f, -2.f, -5.f, 8.f, 6.f, 4.f);
+            gd::PointF star[] = {{5,-10},{6.25f,-6.25f},{10,-5},{6.25f,-3.75f},
+                                 {5,0},{3.75f,-3.75f},{0,-5},{3.75f,-6.25f}};
+            g.FillPolygon(&solid, star, 8);
+            g.Restore(state);
             break;
-        case Cmd::box:
-            g.DrawRectangle(&p, cx - u(8), cy - u(6), u(16), u(12));
+        }
+        case Cmd::thickness:
+            for (int i = 0; i < 3; ++i) {
+                p.SetWidth(scale * (1.2f + 1.25f * i));
+                line(-7, -6 + 5.5f * i, 7, -6 + 5.5f * i);
+            }
             break;
-        case Cmd::marker:
-            line(-5, 1, 4, -8);
-            line(-5, 1, -1, 5);
-            line(-1, 5, 8, -4);
-            line(4, -8, 8, -4);
-            line(-5, 2, -7, 5);
-            line(-8, 8, 5, 8);
+        case Cmd::opacity:
+            ring(8);
+            g.FillPie(&solid, cx - u(8), cy - u(8), u(16), u(16), 90, 180);
             break;
-        case Cmd::laser:
-            ring(4);
-            line(0, -8, 0, -6);
-            line(-8, 0, -6, 0);
-            line(0, 6, 0, 8);
-            line(6, 0, 8, 0);
+        case Cmd::duration:
+            ring(8);
+            line(0, -4.5f, 0, 0);
+            line(0, 0, 3.5f, 2.5f);
+            if (model.brush.seconds && !dim) {
+                g.FillEllipse(&accent, cx + u(4), cy - u(9), u(6), u(6));
+            }
             break;
         case Cmd::lens:
             g.DrawEllipse(&p, cx - u(8), cy - u(8), u(12), u(12));
@@ -391,20 +388,13 @@ bool Toolbar::paint(const ToolbarModel& model, const CaptureType& type) {
             rounded(g, ink, cx - 9 * scale, cy + 7 * scale, 18 * scale, 3 * scale, scale);
             break;
         }
-        case Cmd::chooseColor: {
-            const bool chosen = item.sample == swatch;
-            const auto tone = palette[item.sample];
-            gd::SolidBrush chip(gd::Color(tone | 0xff000000));
-            rounded(g, chosen ? solid : muted, cx - 10 * scale, cy - 10 * scale, 20 * scale, 20 * scale, 5 * scale);
-            rounded(g, chip, cx - 9 * scale, cy - 9 * scale, 18 * scale, 18 * scale, 4 * scale);
-            if (chosen) {
-                p.SetWidth(2 * scale);
-                p.SetColor(gd::Color(item.sample == 6 ? gate::strong : gate::onSignal));
-                line(-4, 0, -1, 3);
-                line(-1, 3, 4, -3);
-            }
+        case Cmd::redo:
+            line(7, -3, 2, -8);
+            line(7, -3, 2, 2);
+            line(7, -3, -2, -3);
+            g.DrawArc(&p, cx - u(7), cy - u(3), u(10), u(10), -90, -180);
+            line(-2, 7, 4, 7);
             break;
-        }
         case Cmd::undo:
             line(-7, -3, -2, -8);
             line(-7, -3, -2, 2);
@@ -508,7 +498,8 @@ bool Toolbar::disabled(const ToolbarModel& model, Cmd command) const {
         command != Cmd::pause && command != Cmd::stop &&
         command != Cmd::grip && command != Cmd::level)
         return true;
-    return (command == Cmd::undo || command == Cmd::erase) && !model.hasInk;
+    return (command == Cmd::undo && !model.canUndo) || (command == Cmd::redo && !model.canRedo) ||
+           (command == Cmd::erase && !model.hasInk);
 }
 
 wstring Toolbar::tooltip(const ToolbarModel& model, const Item& item) const {
@@ -550,10 +541,17 @@ wstring Toolbar::tooltip(const ToolbarModel& model, const Item& item) const {
             return L"麦克风暂时没有输入";
         return model.mic ? (model.system ? L"麦克风电平 · 系统声音已开启" : L"麦克风电平")
                           : (model.system ? L"仅录系统声音" : L"静音录制");
+    case Cmd::gesture:
+        return model.brush.gestures ? L"关闭手势识别" : L"开启手势识别";
     case Cmd::color:
-        if (!paletteOpen)
-            return wstring(L"画笔颜色 · ") + paletteNames[swatch];
-        break;
+        return wstring(L"画笔颜色 · ") + paletteNames[swatch];
+    case Cmd::thickness:
+        return L"粗细 · " + std::to_wstring(model.brush.width) + L" px";
+    case Cmd::opacity:
+        return L"不透明度 · " + std::to_wstring(model.brush.opacity) + L"%";
+    case Cmd::duration:
+        return model.brush.seconds ? L"持续时间 · " + std::to_wstring(model.brush.seconds) + L" 秒"
+                                   : L"持续时间 · 永久";
     default:
         break;
     }

@@ -129,6 +129,13 @@ void Overlay::begin(bool video, Settings s, std::function<void(Result)> cb) {
                           wc.hInstance, this);
     if (!bar)
         throw std::runtime_error("无法启动录制工具条");
+    if (!subject) {
+        properties = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName,
+                                     L"CueFrame · 画笔属性", WS_POPUP, 0, 0, 1, 1, bar, nullptr, wc.hInstance, this);
+        if (!properties)
+            throw std::runtime_error("无法创建画笔属性面板");
+        scene.ink.brush.gestures = readJson(data() / L"brush.json")["gestures"] == true;
+    }
     tip.attach(bar);
     toolbar.scale = GetDpiForWindow(rootWnd) / 96.f;
     choose(mouseScreen());
@@ -377,7 +384,7 @@ void Overlay::park() {
     commitTap();
     completingTap = false;
     parkedSelection = true;
-    toolbar.paletteOpen = false;
+    dismissProperty();
     shade.reset();
     hint(-1);
     if (GetCapture() == rootWnd || GetCapture() == bar)
@@ -404,6 +411,7 @@ void Overlay::revealTools() {
     if (!bar || !recorder || closing)
         return;
     // Keep the captured area, tool, pause state and clock unchanged.
+    dismissProperty();
     auto pt = mouseScreen();
     auto wa = workArea(rect(pt.x, pt.y, 1, 1));
     const int w = width(toolbar.barRect), h = height(toolbar.barRect);
@@ -418,14 +426,16 @@ void Overlay::revealTools() {
 void Overlay::selectAgain() {
     tap.reset();
     completingTap = false;
-    toolbar.paletteOpen = false;
+    dismissProperty();
     shade.reset();
     hint(-1);
     ShowWindow(bar, SW_HIDE);
     ShowWindow(rootWnd, SW_HIDE);
     SetWindowLongPtrW(rootWnd, GWL_EXSTYLE, WS_EX_TOPMOST | WS_EX_TOOLWINDOW);
     view = View::selection;
+    const auto brush = scene.ink.brush;
     scene.ink = Ink{};
+    scene.ink.brush = brush;
     scene.still.reset();
     toolbar.customBar = false;
     choose(mouseScreen());
@@ -438,11 +448,10 @@ void Overlay::adjust(RECT r) {
     if (r.left < world.left || r.right > world.right || r.top < world.top || r.bottom > world.bottom ||
         width(r) < 8 || height(r) < 8)
         return;
-    for (auto& stroke : scene.ink.strokes)
-        for (auto& p : stroke.points) {
-            p.x += choice.left - r.left;
-            p.y += choice.top - r.top;
-        }
+    scene.ink.transform([&](POINT& p) {
+        p.x += choice.left - r.left;
+        p.y += choice.top - r.top;
+    });
     scene.area = choice = r;
     target = nullptr;
     follow = false;
@@ -467,12 +476,22 @@ int Overlay::handleAt(POINT p) {
     return hit;
 }
 
-bool Overlay::dismissPalette() {
-    if (!toolbar.paletteOpen)
+bool Overlay::dismissProperty() {
+    if (!toolbar.panel)
         return false;
-    toolbar.paletteOpen = false;
-    layout();
+    hint(-1);
+    toolbar.hideProperty();
+    ShowWindow(properties, SW_HIDE);
+    paintBar();
     return true;
+}
+
+void Overlay::editBrush(int x) {
+    {
+        std::lock_guard guard(scene.lock);
+        toolbar.adjustBrush(scene.ink.brush, x);
+    }
+    paintBar();
 }
 
 RECT Overlay::noticeBounds() const {
@@ -492,6 +511,9 @@ ToolbarModel Overlay::model() const {
     model.paused = scene.paused;
     model.still = scene.still != nullptr;
     model.hasInk = !scene.ink.strokes.empty();
+    model.canUndo = scene.ink.canUndo();
+    model.canRedo = scene.ink.canRedo();
+    model.brush = scene.ink.brush;
     model.active = scene.ink.active;
     model.selectionWidth = width(choice);
     model.selectionHeight = height(choice);
@@ -514,6 +536,10 @@ SIZE Overlay::fitTools(int available, float factor) {
 }
 
 void Overlay::layout() {
+    if (toolbar.panel) {
+        toolbar.hideProperty();
+        ShowWindow(properties, SW_HIDE);
+    }
     hint(-1);
     toolbar.resetInteraction();
     const auto work = workArea(choice);
@@ -528,7 +554,12 @@ void Overlay::layout() {
 void Overlay::paintBar() {
     if (!toolbar.strip.dc)
         return;
-    if (toolbar.paint(model(), type))
+    auto state = model();
+    if (toolbar.panel) {
+        toolbar.paintProperty(state.brush, type);
+        InvalidateRect(properties, nullptr, FALSE);
+    }
+    if (toolbar.paint(state, type))
         publishToolbar();
     InvalidateRect(bar, nullptr, FALSE);
 }
@@ -548,6 +579,11 @@ void Overlay::publishToolbar() {
     frame->selection = choice;
     frame->dpi = toolbar.scale;
     frame->strip.copy(toolbar.strip);
+    frame->popupBounds = toolbar.popupRect;
+    if (toolbar.panel)
+        frame->popup.copy(toolbar.popup);
+    else
+        frame->popup.release();
     if (tip.handle() && IsWindowVisible(tip.handle()) && GetWindowRect(tip.handle(), &frame->hintBounds))
         frame->hint.copy(tip.bitmap());
     else
@@ -555,8 +591,10 @@ void Overlay::publishToolbar() {
     frame->pointer = {-1, -1};
     frame->pressed = false;
     POINT at = mouseScreen();
-    if (config.cursor && PtInRect(&toolbar.barRect, at)) {
-        frame->pointer = {at.x - toolbar.barRect.left, at.y - toolbar.barRect.top};
+    frame->overPopup = config.cursor && PtInRect(&toolbar.popupRect, at);
+    if (frame->overPopup || (config.cursor && PtInRect(&toolbar.barRect, at))) {
+        const auto area = frame->overPopup ? toolbar.popupRect : toolbar.barRect;
+        frame->pointer = {at.x - area.left, at.y - area.top};
         frame->pressed = toolbar.down >= 0;
     }
     std::lock_guard guard(scene.lock);
@@ -585,13 +623,18 @@ void Overlay::hint(int index) {
         return;
     }
     const auto& item = toolbar.items[index];
-    tip.show(tooltip(item), toolbar.barRect, toolbar.barRect.left + item.box.left + width(item.box) / 2);
+    if (item.id == Cmd::slider)
+        return;
+    RECT avoid = toolbar.barRect;
+    if (toolbar.panel)
+        UnionRect(&avoid, &toolbar.barRect, &toolbar.popupRect);
+    tip.show(tooltip(item), avoid, toolbar.barRect.left + item.box.left + width(item.box) / 2);
     publishToolbar();
 }
 void Overlay::notify(string text) {
     hint(-1);
     toolbar.hover = toolbar.down = -1;
-    dismissPalette();
+    dismissProperty();
     if (subject) {
         tip.show(wide(text), toolbar.barRect, toolbar.barRect.left + width(toolbar.barRect) / 2);
         SetTimer(bar, hintTimer, 1800, nullptr);
@@ -610,7 +653,7 @@ void Overlay::paintBoard() {
     std::shared_ptr<Surface> base;
     {
         std::lock_guard guard(scene.lock);
-        ink = scene.ink;
+        ink = scene.ink.snapshot();
         base = scene.still;
         if (!base && ink.active == Tool::lens)
             base = scene.latest;
@@ -628,7 +671,7 @@ void Overlay::paintBoard() {
     {
         gd::Bitmap bmp(w, h, w * 4, PixelFormat32bppPARGB, reinterpret_cast<BYTE*>(layer.pixels));
         gd::Graphics g(&bmp);
-        ink.paint(g, now(), false, true);
+        ink.paint(g, pausedAt ? pausedAt : now(), false, true);
         gd::Color color(view == View::ready ? gate::signal
                         : scene.paused      ? gate::accent
                         : solid             ? gate::signalHover
@@ -708,16 +751,15 @@ void Overlay::hotkeys(bool on) {
 }
 void Overlay::setPaused(bool pause) {
     if (pause)
-        dismissPalette();
+        dismissProperty();
     std::lock_guard guard(scene.lock);
     Tick t = now();
     if (pause) {
         scene.ink.end(t);
         pausedAt = t;
     } else {
-        for (auto& stroke : scene.ink.strokes)
-            if (stroke.ended && pausedAt)
-                stroke.ended += t - pausedAt;
+        if (pausedAt)
+            scene.ink.delay(t - pausedAt);
         pausedAt = 0;
     }
     scene.paused = pause;
@@ -760,6 +802,29 @@ void Overlay::action(Cmd c, int sample) {
     if (disabled(c))
         return;
     hint(-1);
+    if (toolbar.isProperty(c)) {
+        if (subject || toolbar.panel == c) {
+            dismissProperty();
+            return;
+        }
+        toolbar.resetInteraction();
+        toolbar.showProperty(c, workArea(toolbar.barRect));
+        if (toolbar.panel) {
+            paintBar();
+            SetWindowRgn(properties, CreateRoundRectRgn(0, 0, toolbar.popup.w + 1, toolbar.popup.h + 1,
+                                                       u(2 * gate::panelRadius), u(2 * gate::panelRadius)), TRUE);
+            place(properties, toolbar.popupRect);
+            UpdateWindow(properties);
+        }
+        return;
+    }
+    if (c == Cmd::chooseColor) {
+        if (toolbar.panel == Cmd::color && sample >= 0 && sample < int(std::size(Toolbar::palette)))
+            toolbar.swatch = sample;
+        dismissProperty();
+        return;
+    }
+    dismissProperty();
     if (c == Cmd::includeBar) {
         if (subject || (view != View::recording && !(ready() && wantVideo)))
             return;
@@ -774,17 +839,6 @@ void Overlay::action(Cmd c, int sample) {
             paintBar();
         return;
     }
-    if (c == Cmd::color || c == Cmd::chooseColor) {
-        if (c == Cmd::chooseColor) {
-            if (!toolbar.paletteOpen || sample < 0 || sample >= int(std::size(Toolbar::palette)))
-                return;
-            toolbar.swatch = sample;
-        }
-        toolbar.paletteOpen = !toolbar.paletteOpen;
-        layout();
-        return;
-    }
-    dismissPalette();
     if (int fps = frameRate(c)) {
         if (view == View::ready && wantVideo) {
             config.fps = fps;
@@ -814,29 +868,36 @@ void Overlay::action(Cmd c, int sample) {
     case Cmd::pen:
         changeTool(Tool::pen);
         return;
-    case Cmd::box:
-        changeTool(Tool::box);
+    case Cmd::gesture: {
+        bool enabled;
+        {
+            std::lock_guard guard(scene.lock);
+            scene.ink.end(t);
+            enabled = scene.ink.brush.gestures = !scene.ink.brush.gestures;
+        }
+        changeTool(Tool::pen);
+        try {
+            writeFile(data() / L"brush.json", json{{"gestures", enabled}}.dump());
+        } catch (const std::exception&) {
+            notify("本次已切换，未能记住手势设置");
+        }
         return;
-    case Cmd::arrow:
-        changeTool(Tool::arrow);
-        return;
-    case Cmd::marker:
-        changeTool(Tool::marker);
-        return;
-    case Cmd::laser:
-        changeTool(Tool::laser);
-        return;
+    }
     case Cmd::lens:
         changeTool(Tool::lens);
         return;
     case Cmd::undo:
+    case Cmd::redo:
     case Cmd::erase: {
         std::lock_guard guard(scene.lock);
         scene.ink.end(t);
+        scene.ink.prune(t);
         if (c == Cmd::erase)
-            scene.ink.strokes.clear();
-        else if (!scene.ink.strokes.empty())
-            scene.ink.strokes.pop_back();
+            scene.ink.clear();
+        else if (c == Cmd::redo)
+            scene.ink.redo();
+        else
+            scene.ink.undo();
         break;
     }
     case Cmd::freeze: {
@@ -900,6 +961,7 @@ void Overlay::action(Cmd c, int sample) {
         shade.reset();
         auto controls = surfaces();
         std::copy(controls.begin(), controls.end(), scene.controls.begin());
+        scene.controls.back() = properties;
         ShowWindow(rootWnd, SW_HIDE);
         SetWindowLongPtrW(rootWnd, GWL_EXSTYLE, GetWindowLongPtrW(rootWnd, GWL_EXSTYLE) | WS_EX_LAYERED);
         view = View::recording;
@@ -1003,11 +1065,10 @@ void Overlay::track() {
             {
                 std::lock_guard guard(scene.lock);
                 if (width(r) != width(choice) || height(r) != height(choice))
-                    for (auto& s : scene.ink.strokes)
-                        for (auto& p : s.points) {
-                            p.x = MulDiv(p.x, width(r), width(choice));
-                            p.y = MulDiv(p.y, height(r), height(choice));
-                        }
+                    scene.ink.transform([&](POINT& p) {
+                        p.x = MulDiv(p.x, width(r), width(choice));
+                        p.y = MulDiv(p.y, height(r), height(choice));
+                    });
                 scene.area = choice = r;
             }
             paintBoard();
@@ -1018,24 +1079,22 @@ void Overlay::track() {
     auto point = mouseScreen();
     bool moved = point.x != mouse.x || point.y != mouse.y;
     mouse = point;
-    if (!scene.ink.pressing && (PtInRect(&toolbar.barRect, point) || !PtInRect(&choice, point))) {
+    const bool overTools = PtInRect(&toolbar.barRect, point) || PtInRect(&toolbar.popupRect, point);
+    if (!scene.ink.pressing && (overTools || !PtInRect(&choice, point))) {
         cursorPos({-1, -1});
     } else if (!scene.ink.pressing)
         cursorPos({point.x - choice.left, point.y - choice.top});
     bool repaint = scene.ink.active == Tool::lens && (moved || view == View::recording);
     {
         std::lock_guard guard(scene.lock);
-        if (ticks % 3 == 0 && std::any_of(scene.ink.strokes.begin(), scene.ink.strokes.end(),
-                                          [](const Stroke& s) { return s.tool == Tool::laser && s.ended; })) {
-            scene.ink.prune(now());
-            repaint = true;
-        }
+        if (ticks % 3 == 0)
+            repaint |= scene.ink.prune(now());
     }
     if (repaint)
         paintBoard();
     if (ticks % 4 == 0)
         paintBar();
-    else if (includeToolbar && moved && PtInRect(&toolbar.barRect, point))
+    else if (includeToolbar && moved && overTools)
         publishToolbar();
 }
 void Overlay::pauseForLock() {
@@ -1051,6 +1110,7 @@ void Overlay::pauseForLock() {
 void Overlay::requestClose() {
     if (recorder) {
         if (view != View::saving) {
+            dismissProperty();
             view = View::saving;
             hotkeys(false);
             recorder->stop();
@@ -1081,11 +1141,11 @@ void Overlay::finish(Result r) {
 void Overlay::handleKey(int key) {
     const bool dismissHint = key == VK_ESCAPE && tip.handle() && IsWindowVisible(tip.handle());
     hint(-1);
+    if (key == VK_ESCAPE && dismissProperty())
+        return;
     if (dismissHint)
         return;
     if (key == VK_ESCAPE) {
-        if (dismissPalette())
-            return;
         if (view == View::recording) {
             if (!scene.paused)
                 changeTool(Tool::pointer);
@@ -1105,8 +1165,8 @@ void Overlay::handleKey(int key) {
             confirm();
         return;
     }
-    if (key == 'Z' && (GetKeyState(VK_CONTROL) & 0x8000)) {
-        action(Cmd::undo);
+    if ((key == 'Z' || key == 'Y') && (GetKeyState(VK_CONTROL) & 0x8000)) {
+        action(key == 'Y' ? Cmd::redo : Cmd::undo);
         return;
     }
     if (view == View::ready) {
@@ -1150,13 +1210,18 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (msg != WM_PAINT)
             return DefWindowProcW(h, msg, wp, lp);
     }
-    bool tools = h == bar;
+    const bool panelWindow = h == properties;
+    const bool tools = h == bar || panelWindow;
     POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+    if (panelWindow) {
+        p.x += toolbar.popupRect.left - toolbar.barRect.left;
+        p.y += toolbar.popupRect.top - toolbar.barRect.top;
+    }
     // A remote pointer may already have moved again by the time the button
     // message is dispatched. Commit the position carried by the event.
     auto eventScreen = [&] {
         POINT at = p;
-        return ClientToScreen(h, &at) ? at : mouseScreen();
+        return ClientToScreen(tools ? bar : h, &at) ? at : mouseScreen();
     };
     switch (msg) {
     case WM_CLOSE:
@@ -1169,7 +1234,7 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 1;
     case WM_SETCURSOR: {
         POINT q = mouseScreen();
-        ScreenToClient(h, &q);
+        ScreenToClient(tools ? bar : h, &q);
         LPCWSTR id = IDC_CROSS;
         if (tools) {
             const int at = hit(q);
@@ -1203,7 +1268,7 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_PAINT: {
         PAINTSTRUCT ps{};
         HDC dc = BeginPaint(h, &ps);
-        auto& s = tools ? toolbar.strip : view == View::ready ? layer : selection;
+        auto& s = panelWindow ? toolbar.popup : tools ? toolbar.strip : view == View::ready ? layer : selection;
         if (s.dc)
             BitBlt(dc, 0, 0, s.w, s.h, s.dc, 0, 0, SRCCOPY);
         EndPaint(h, &ps);
@@ -1235,7 +1300,7 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_RBUTTONUP:
         commitTap();
-        if (view == View::saving || dismissPalette() || tools)
+        if (view == View::saving || dismissProperty() || tools)
             return 0;
         if (view == View::selection)
             requestClose();
@@ -1248,7 +1313,7 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         completingTap = false;
         return 0;
     case WM_LBUTTONDBLCLK:
-        if (!tools && ready() && tap && tap->due && !toolbar.paletteOpen && !handleAt(p)) {
+        if (!tools && ready() && tap && tap->due && !toolbar.panel && !handleAt(p)) {
             completingTap = true;
             origin = p;
             SetCapture(h);
@@ -1268,10 +1333,15 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         SetCapture(h);
         if (tools) {
+            if (h == bar && hit(p) == 0)
+                dismissProperty();
             toolbar.down = hit(p);
-            paintBar();
             grip = p;
             hint(-1);
+            if (toolbar.down >= 0 && toolbar.items[toolbar.down].id == Cmd::slider)
+                editBrush(p.x);
+            else
+                paintBar();
             return 0;
         }
         if (view == View::selection) {
@@ -1279,7 +1349,7 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             origin = eventScreen();
             return 0;
         }
-        if (dismissPalette()) {
+        if (dismissProperty()) {
             ReleaseCapture();
             return 0;
         }
@@ -1303,6 +1373,11 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_MOUSEMOVE: {
         if (tools) {
+            if (panelWindow && GetCapture() == properties && toolbar.down >= 0 &&
+                toolbar.items[toolbar.down].id == Cmd::slider) {
+                editBrush(p.x);
+                return 0;
+            }
             if (toolbar.down == 0 && GetCapture() == bar) {
                 POINT q = eventScreen();
                 auto wa = workArea(rect(q.x, q.y, 1, 1));
@@ -1393,8 +1468,14 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (tools) {
             int wasDown = std::exchange(toolbar.down, -1);
-            if (wasDown > 0 && wasDown == hit(p))
+            if (wasDown > 0 && toolbar.items[wasDown].id == Cmd::slider) {
+                editBrush(p.x);
+                dismissProperty();
+            } else if (wasDown > 0 && wasDown == hit(p)) {
                 action(toolbar.items[wasDown].id, toolbar.items[wasDown].sample);
+            } else {
+                paintBar();
+            }
             return 0;
         }
         if (view == View::selection) {

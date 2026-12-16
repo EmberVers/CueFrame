@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "cueframe",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "description": "Capture and annotate screenshots and narrated recordings on Windows. Copy images and video files directly, manage local history, or change shortcuts and preferences.",
   "author": {"name": "CueFrame"},
   "extensions": {

@@ -8,7 +8,7 @@ struct Scene {
     Ink ink;
     HWND window = nullptr;
     // Fixed-region capture filters only these recorder-owned windows.
-    std::array<HWND, 6> controls{};
+    std::array<HWND, 7> controls{}; // Main and observer triplets, then the main brush popover.
     RECT area{};
     std::shared_ptr<Surface> still, latest;
     std::shared_ptr<const ToolbarFrame> toolbar;

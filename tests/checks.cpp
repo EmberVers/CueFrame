@@ -1,6 +1,7 @@
 #include "common.h"
 #include "controls.h"
 #include "surface.h"
+#include "ink_checks.h"
 #include "media.h"
 #include "audio.h"
 #include "desktop.h"
@@ -171,6 +172,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
             if (!session || !SetThreadDesktop(session))
                 throw std::runtime_error("No isolated Win32 test desktop available");
             Runtime rt;
+            checkInk();
+            doc["inkMovie"] = checkInkMovie(dir);
             Harness::smoke(dir, doc);
         } catch (const std::exception& e) {
             doc["error"] = e.what();

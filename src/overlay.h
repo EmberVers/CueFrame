@@ -58,7 +58,7 @@ class Overlay {
     CaptureType& type;
     std::function<void(Result)> done;
     View view = View::selection;
-    HWND rootWnd = nullptr, bar = nullptr;
+    HWND rootWnd = nullptr, bar = nullptr, properties = nullptr;
     // The observer never owns the real launcher's shortcuts, selection or panel ticket.
     HWND subject = nullptr, subjectBar = nullptr;
     std::function<void(const fs::path&)> copyShot;
@@ -112,7 +112,8 @@ class Overlay {
     void selectAgain();
     SIZE fitTools(int available, float factor);
     void layout();
-    bool dismissPalette();
+    bool dismissProperty();
+    void editBrush(int x);
     RECT noticeBounds() const;
     void paintBar();
     void paintBoard();

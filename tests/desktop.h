@@ -192,8 +192,14 @@ struct Harness {
             else
                 require(id >= 0 && picker.toolbar.items[id].id == cmd && (sample < 0 || picker.toolbar.items[id].sample == sample),
                         "toolbar hit mismatch");
-            SendMessageW(picker.bar, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(p.x, p.y));
-            SendMessageW(picker.bar, WM_LBUTTONUP, 0, MAKELPARAM(p.x, p.y));
+            HWND wnd = picker.bar;
+            if (id >= int(picker.toolbar.mainCount)) {
+                wnd = picker.properties;
+                require(IsWindowVisible(wnd), "property was not shown");
+                MapWindowPoints(picker.bar, wnd, &p, 1);
+            }
+            SendMessageW(wnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(p.x, p.y));
+            SendMessageW(wnd, WM_LBUTTONUP, 0, MAKELPARAM(p.x, p.y));
         };
         auto checkBarSwitch = [](Overlay& picker, bool enabled = false) {
             using Cmd = Overlay::Cmd;
@@ -234,25 +240,29 @@ struct Harness {
             const auto before = primary();
             click(picker, Cmd::color);
             auto after = primary();
-            require(picker.toolbar.paletteOpen && EqualRect(&bar, &picker.toolbar.barRect) && EqualRect(&before, &after) &&
+            require(picker.toolbar.panel == Cmd::color && EqualRect(&bar, &picker.toolbar.barRect) && EqualRect(&before, &after) &&
                         EqualRect(&area, &picker.choice),
                     "palette moved toolbar, primary button or selection");
             require(std::count_if(picker.toolbar.items.begin(), picker.toolbar.items.end(),
                                   [](const auto& v) { return v.id == Cmd::chooseColor; }) == 7,
                     "palette incomplete");
-            picker.toolbar.strip.png(dir / filename);
+            RECT popup{}, overlap{};
+            require(GetWindowRect(picker.properties, &popup) && !IntersectRect(&overlap, &bar, &popup) &&
+                        IsWindowVisible(picker.properties) && EqualRect(&picker.toolbar.popupRect, &popup),
+                    "palette overlapped the toolbar");
+            picker.toolbar.popup.png(dir / filename);
             SendMessageW(picker.rootWnd, WM_KEYDOWN, VK_ESCAPE, 1);
             SendMessageW(picker.rootWnd, WM_KEYDOWN, VK_ESCAPE, (1LL << 30) | 1);
             SendMessageW(picker.rootWnd, WM_KEYUP, VK_ESCAPE, 1);
-            require(!picker.toolbar.paletteOpen && picker.running() && !picker.closing && picker.toolbar.swatch == color,
+            require(!picker.toolbar.panel && picker.running() && !picker.closing && picker.toolbar.swatch == color,
                     "Esc closed the selection or changed the ink");
             click(picker, Cmd::color);
             SendMessageW(picker.bar, WM_RBUTTONUP, 0, MAKELPARAM(24, 12));
-            require(!picker.toolbar.paletteOpen && picker.scene.ink.active == active && EqualRect(&area, &picker.choice),
+            require(!picker.toolbar.panel && picker.scene.ink.active == active && EqualRect(&area, &picker.choice),
                     "right-click on the palette changed the current tool or selection");
             click(picker, Cmd::color);
             click(picker, Cmd::chooseColor, 3);
-            require(!picker.toolbar.paletteOpen && picker.toolbar.swatch == 3 && picker.scene.ink.active == active,
+            require(!picker.toolbar.panel && picker.toolbar.swatch == 3 && picker.scene.ink.active == active,
                     "ink choice lost");
         };
         auto select = [](Overlay& picker, POINT from, POINT to) {
@@ -599,6 +609,134 @@ struct Harness {
             require(open(), "could not expand after auto-copy");
             ShowWindow(host, SW_HIDE);
         }
+        // Drive the actual secondary HWND. No desktop input or global shortcut registration.
+        {
+            using Cmd = Overlay::Cmd;
+            auto capture = owner.makeOverlay();
+            auto& shot = *capture;
+            shot.sheet.resize(width(desktop()), height(desktop()));
+            std::fill_n(shot.sheet.pixels, size_t(shot.sheet.w) * shot.sheet.h, 0xff181a20);
+            shot.begin(false, c, [](Result) {});
+            select(shot, {30, 30}, {629, 279});
+            const RECT strip = shot.toolbar.barRect;
+            auto& ink = shot.scene.ink;
+            if (!ink.brush.gestures)
+                click(shot, Cmd::gesture);
+            require(ink.brush.gestures && ink.active == Tool::pen, "gesture toggle did not arm pen");
+            auto set = [&](Cmd property, int index, const wchar_t* preview) {
+                click(shot, property);
+                RECT real{};
+                DWORD affinity = 1;
+                require(shot.toolbar.panel == property && EqualRect(&strip, &shot.toolbar.barRect) &&
+                            GetWindowRect(shot.properties, &real) && EqualRect(&real, &shot.toolbar.popupRect) &&
+                            GetWindowDisplayAffinity(shot.properties, &affinity) && !affinity &&
+                            (GetWindowLongPtrW(shot.properties, GWL_EXSTYLE) & WS_EX_TOOLWINDOW),
+                        "property popup changed strip, taskbar or remote visibility");
+                const auto area = workArea(strip);
+                if (strip.bottom + shot.u(6) + height(real) <= area.bottom)
+                    require(real.top > strip.bottom, "property did not prefer the free space below the strip");
+                auto track = [&](int n) {
+                    int pad = shot.u(24), x = pad + (width(real) - 2 * pad) * n / 4;
+                    return MAKELPARAM(x, shot.u(44));
+                };
+                SendMessageW(shot.properties, WM_LBUTTONDOWN, MK_LBUTTON, track((index + 1) % 5));
+                SendMessageW(shot.properties, WM_MOUSEMOVE, MK_LBUTTON, track(index));
+                require(GetCapture() == shot.properties, "slider did not capture drag");
+                if (preview)
+                    shot.toolbar.popup.png(dir / preview);
+                SendMessageW(shot.properties, WM_LBUTTONUP, 0, track(index));
+                require(!shot.toolbar.panel && !IsWindowVisible(shot.properties) && EqualRect(&strip, &shot.toolbar.barRect),
+                        "slider stayed open or moved the strip");
+            };
+            set(Cmd::thickness, 2, L"brush-width.png");
+            set(Cmd::opacity, 1, L"brush-opacity.png");
+            set(Cmd::duration, 1, L"brush-duration.png");
+            require(ink.brush.width == 8 && ink.brush.opacity == 40 && ink.brush.seconds == 3,
+                    "brush slider chose the wrong stop");
+            set(Cmd::duration, 4, nullptr);
+            auto draw = [&](std::initializer_list<POINT> path, Tool shape) {
+                auto first = *path.begin(), last = *(path.end() - 1);
+                SendMessageW(shot.rootWnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(first.x, first.y));
+                for (auto p = path.begin() + 1; p != path.end() - 1; ++p)
+                    SendMessageW(shot.rootWnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(p->x, p->y));
+                require(ink.pressing && ink.strokes.back().tool == Tool::pen, "stroke snapped while drawing");
+                SendMessageW(shot.rootWnd, WM_LBUTTONUP, 0, MAKELPARAM(last.x, last.y));
+                require(!ink.pressing && ink.strokes.back().tool == shape, "released stroke was not recognized");
+            };
+            draw({{46, 169}, {80, 132}, {130, 87}, {153, 64}, {145, 92}}, Tool::arrow);
+            auto ctrl = [&](BYTE key) {
+                BYTE original[256]{}, held[256]{};
+                require(GetKeyboardState(original), "no isolated keyboard state");
+                std::copy_n(original, 256, held);
+                held[VK_CONTROL] = 0x80;
+                require(SetKeyboardState(held), "cannot set test modifier");
+                SendMessageW(shot.rootWnd, WM_KEYDOWN, key, 1);
+                require(SetKeyboardState(original), "cannot restore test modifier");
+            };
+            ctrl('Z');
+            require(ink.strokes.back().tool == Tool::pen && ink.strokes.back().points.size() == 5,
+                    "Ctrl+Z failed to restore original trace");
+            click(shot, Cmd::undo);
+            require(ink.strokes.empty(), "button undo did not remove stroke");
+            ctrl('Y');
+            require(ink.strokes.size() == 1 && ink.strokes.back().tool == Tool::pen, "Ctrl+Y skipped pen");
+            click(shot, Cmd::redo);
+            require(ink.strokes.back().tool == Tool::arrow, "button redo missed arrow");
+            set(Cmd::opacity, 4, nullptr);
+            set(Cmd::thickness, 1, nullptr);
+            click(shot, Cmd::color);
+            click(shot, Cmd::chooseColor, 2);
+            draw({{220, 67}, {358, 71}, {353, 170}, {222, 175}, {218, 75}}, Tool::box);
+            click(shot, Cmd::color);
+            click(shot, Cmd::chooseColor, 3);
+            draw({{489, 62}, {543, 80}, {558, 118}, {533, 156}, {490, 175}, {445, 154},
+                  {419, 119}, {440, 82}, {479, 63}}, Tool::ellipse);
+            require(ink.strokes.front().opacity == 40 && !ink.strokes.front().seconds &&
+                        ink.strokes.front().size == 8 * ink.dpi && ink.strokes.back().opacity == 100,
+                    "an earlier stroke changed after editing properties");
+            shot.toolbar.strip.png(dir / L"brush-tools.png");
+            shot.layer.png(dir / L"brush-shapes.png");
+            click(shot, Cmd::duration);
+            // Assemble the three native test surfaces, including their real rounded window regions.
+            Surface preview(width(strip) + shot.u(48), shot.layer.h + shot.u(96) + shot.toolbar.strip.h +
+                                                              shot.toolbar.popup.h);
+            std::fill_n(preview.pixels, size_t(preview.w) * preview.h, 0xff101114);
+            int barY = shot.layer.h + shot.u(44);
+            BitBlt(preview.dc, (preview.w - shot.layer.w) / 2, shot.u(20), shot.layer.w, shot.layer.h,
+                   shot.layer.dc, 0, 0, SRCCOPY);
+            auto paintWindow = [&](HWND window, const Surface& pixels, int x, int y) {
+                auto clip = CreateRectRgn(0, 0, 0, 0);
+                GetWindowRgn(window, clip);
+                OffsetRgn(clip, x, y);
+                SelectClipRgn(preview.dc, clip);
+                DeleteObject(clip);
+                BitBlt(preview.dc, x, y, pixels.w, pixels.h, pixels.dc, 0, 0, SRCCOPY);
+                SelectClipRgn(preview.dc, nullptr);
+            };
+            paintWindow(shot.bar, shot.toolbar.strip, shot.u(24), barY);
+            paintWindow(shot.properties, shot.toolbar.popup, shot.u(24) + shot.toolbar.popupRect.left - strip.left,
+                        barY + shot.toolbar.strip.h + shot.u(6));
+            preview.png(dir / L"brush-preview.png");
+            SendMessageW(shot.rootWnd, WM_KEYDOWN, VK_ESCAPE, 1);
+            click(shot, Cmd::erase);
+            require(ink.strokes.empty(), "clear left visible marks");
+            ctrl('Z');
+            require(ink.strokes.size() == 3, "clear was not undoable as a group");
+            click(shot, Cmd::gesture);
+            require(!ink.brush.gestures, "gesture toggle could not turn off");
+            auto bottom = workArea(strip);
+            shot.toolbar.customBar = true;
+            OffsetRect(&shot.toolbar.barRect, 0, bottom.bottom - strip.bottom);
+            shot.layout();
+            click(shot, Cmd::opacity);
+            require(shot.toolbar.popupRect.bottom < shot.toolbar.barRect.top &&
+                        shot.toolbar.popupRect.top >= bottom.top,
+                    "property hit the lower screen edge");
+            SendMessageW(shot.properties, WM_RBUTTONUP, 0, 0);
+            require(!IsWindowVisible(shot.properties) && shot.ready(), "right click failed to dismiss the popover");
+            click(shot, Cmd::close);
+            doc["brush"] = true;
+        }
         // Export an odd-sized synthetic crop through the real canvas, tool
         // hit testing and PNG writer. Neither the handles nor the bar belong in it.
         {
@@ -619,7 +757,7 @@ struct Harness {
                     "the pen did not draw in the selected color");
             click(shot, Overlay::Cmd::color);
             SendMessageW(shot.rootWnd, WM_RBUTTONUP, 0, MAKELPARAM(60, 60));
-            require(shot.ready() && !shot.toolbar.paletteOpen && shot.scene.ink.active == Tool::pen &&
+            require(shot.ready() && !shot.toolbar.panel && shot.scene.ink.active == Tool::pen &&
                         shot.scene.ink.strokes.size() == 1,
                     "dismissal discarded a marked-up selection");
             SendMessageW(shot.bar, WM_RBUTTONUP, 0, 0);
@@ -666,7 +804,7 @@ struct Harness {
                 auto at = MAKELPARAM(98, 72);
                 SendMessageW(shot.rootWnd, WM_LBUTTONDOWN, MK_LBUTTON, at);
                 SendMessageW(shot.rootWnd, WM_LBUTTONUP, 0, at);
-                click(shot, Overlay::Cmd::marker);
+                click(shot, Overlay::Cmd::pen);
                 require(shot.scene.ink.strokes.size() == 1, "single click lost its ink");
                 for (bool move : {true, false}) {
                     auto count = shot.scene.ink.strokes.size();
@@ -789,7 +927,7 @@ struct Harness {
         // The test window disappears before the first frame. A failed start
         // must give the user a visible, operable original selection, including ink.
         require(!o.config.mic && !o.config.system, "unexpected audio device request");
-        click(o, Overlay::Cmd::box);
+        click(o, Overlay::Cmd::pen);
         SendMessageW(o.rootWnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(60, 65));
         SendMessageW(o.rootWnd, WM_LBUTTONUP, 0, MAKELPARAM(132, 160));
         ShowWindow(sample, SW_HIDE);
@@ -840,7 +978,7 @@ struct Harness {
         require(!o.config.mic && !o.config.system && c.fps == 15, "test must never open a real audio device");
         doc["oneTakeFps"] = o.config.fps;
         require(state() == InstanceGate::selectionReady, "missing ready selection");
-        o.action(Overlay::Cmd::box);
+        o.action(Overlay::Cmd::pen);
         o.scene.ink.begin({60, 75}, 0xff8235);
         o.scene.ink.move({190, 156});
         o.scene.ink.end(now());
@@ -891,7 +1029,7 @@ struct Harness {
                     require(open(true) && state() == InstanceGate::recording && !IsWindowVisible(host) &&
                                 IsWindowVisible(o.bar) && o.recorder.get() == recorder,
                             "wake interrupted recording");
-                    o.action(Overlay::Cmd::box);
+                    o.action(Overlay::Cmd::pen);
                     checkNumbers(o);
                     o.toolbar.strip.png(dir / L"recording.png");
                     colors(o, L"palette-live.png");
@@ -904,7 +1042,7 @@ struct Harness {
                                     "live notice obscured recording controls");
                     }
                     click(o, Overlay::Cmd::color, -1, true);
-                    require(!o.toolbar.paletteOpen && !o.toolbar.noticeUntil, "notice dismissal activated the covered palette");
+                    require(!o.toolbar.panel && !o.toolbar.noticeUntil, "notice dismissal activated the covered palette");
                     doc["noticeKeepsStop"] = true;
                     SendMessageW(o.rootWnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(140, 150));
                     SendMessageW(o.rootWnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(460, 280));

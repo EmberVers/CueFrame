@@ -11,6 +11,7 @@
 - `src/recorder.cpp` 统一时间线，`src/audio.cpp` 负责 WASAPI 和试听，`src/media.cpp` 负责 Media Foundation，`src/window_capture.cpp` 只采目标窗口。`src/region_capture.cpp` 只在固定区域的录制流里过滤 CueFrame 自己的工具。禁止在产品窗口设置全局捕获排除，远程用户会看不见仍可点击的控件。
 - 托盘「拍摄 CueFrame」只创建一条独立的旁拍工具条。保持原窗口可操作，旁拍只过滤自身，主录过滤两组控件。共用原生采样线程，各自计时和编码。旁拍复制不切换主窗口、不改面板回执或主录快捷键。用 `--overlay` 验交互和锁屏，`--clipboard` 验素材隔离，`--affinity` 验两种停止顺序与解码前的画面。
 - 普通录制的眼睛开关只影响本次 MP4。采集源继续过滤工具窗口，由 `Timeline` 在标注之后合成工具条的独立画面和提示。保持采集边界不变，禁止把合成结果写回冻结底图、放大镜或 PNG。用 `--overlay` 和 `tests/measure_media.py` 验证开关、拖动和导出画面。
+- 标注工具条在 `src/toolbar.cpp`，颜色和笔触弹层在 `src/brush_panel.cpp`。按键与窗口事件由 `src/overlay.cpp` 分派。手势在 `src/gesture.cpp` 判断，`src/ink.cpp` 负责逐笔设置、计时和撤销。录制线程只取可见笔迹快照。弹层须同时进入固定区域过滤清单和可选的工具条合成，不得捕获额外桌面区域。
 - `src/plugin.cpp` 的 stdio 服务和 WebView2 共用 `plugin/ui/Index.html`、`view.js`、`style.css` 和 `app.js`。`view.js` 负责控件组装，`app.js` 负责状态与消息。MCP Apps 的 ui/message 必须带 send=false，草稿能力不可用时退回复制。
 - 先变更 CMake 项目版本并构建，再同步 `plugin/plugin.json`。本地市场已指向此仓，提前改清单可能缓存旧二进制。发布升级后从开始菜单启动新版，核实单实例接管。禁止按进程名批量终止，不能打断录制或丢弃用户草稿。
 

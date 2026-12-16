@@ -8,13 +8,15 @@ enum class ToolbarCommand {
     level,
     point,
     pen,
-    arrow,
-    box,
-    marker,
-    laser,
+    gesture,
     lens,
     color,
     chooseColor,
+    thickness,
+    opacity,
+    duration,
+    slider,
+    redo,
     undo,
     erase,
     includeBar,
@@ -51,7 +53,8 @@ struct ToolbarModel {
     ToolbarMode mode = ToolbarMode::selection;
     bool observer = false, video = true, shotKey = false, target = false, follow = false;
     bool includeBar = false, frozenStart = false, paused = false, still = false;
-    bool hasInk = false;
+    bool hasInk = false, canUndo = false, canRedo = false;
+    BrushSettings brush;
     Tool active = Tool::pointer;
     int selectionWidth = 0, selectionHeight = 0;
     ToolbarMeter meter;
@@ -81,19 +84,22 @@ class Toolbar {
     wstring tooltip(const ToolbarModel& model, const Item& item) const;
     int hit(const ToolbarModel& model, POINT p) const;
     RECT noticeBounds(const ToolbarModel& model) const;
-    bool dismissPalette() {
-        if (!paletteOpen)
-            return false;
-        paletteOpen = false;
-        return true;
-    }
+    bool isProperty(Cmd c) const;
+    void showProperty(Cmd c, RECT work);
+    void hideProperty();
+    void adjustBrush(BrushSettings& brush, int x) const;
+    void paintProperty(const BrushSettings& brush, const CaptureType& type);
+    std::optional<Cmd> panel;
+    Surface popup;
+    RECT popupRect{};
+    size_t mainCount = 0;
     void resetInteraction() { hover = down = -1; }
     float scale = 1;
     Surface strip;
     vector<Item> items;
     vector<int> dividers;
     RECT barRect{};
-    bool paletteOpen = false, customBar = false;
+    bool customBar = false;
     int hover = -1, down = -1, swatch = 0;
     string notice;
     Tick noticeUntil = 0;

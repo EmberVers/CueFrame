@@ -107,45 +107,16 @@ void textRun(gd::Graphics& g, std::wstring_view text, int x, int y, int w, int h
     gd::SolidBrush b{gd::Color(color)};
     g.DrawString(text.data(), int(text.size()), &f, gd::RectF(float(x), float(y), float(w), float(h)), &fmt, &b);
 }
-void Ink::begin(POINT p, uint32_t color) {
-    if (active == Tool::pointer || active == Tool::lens)
-        return;
-    if (strokes.size() >= 500)
-        strokes.erase(strokes.begin());
-    strokes.push_back({active, color, (active == Tool::marker ? 18.f : 4.f) * dpi, {p}});
-    pressing = true;
-    mouse = p;
-}
-void Ink::move(POINT p) {
-    mouse = p;
-    if (!pressing || strokes.empty())
-        return;
-    auto& s = strokes.back();
-    auto& v = s.points;
-    if (v.size() > 1 && (s.tool == Tool::arrow || s.tool == Tool::box)) {
-        v.back() = p;
-        return;
-    }
-    if (!v.empty() && (v.back().x != p.x || v.back().y != p.y) && v.size() < 20000)
-        v.push_back(p);
-}
-void Ink::end(Tick t) {
-    if (pressing && !strokes.empty())
-        strokes.back().ended = t;
-    pressing = false;
-}
-void Ink::prune(Tick t) {
-    std::erase_if(strokes,
-                  [t](const Stroke& s) { return s.tool == Tool::laser && s.ended && t - s.ended > 3 * second; });
-}
 void Ink::paint(gd::Graphics& g, Tick t, bool pointer, bool overlay) const {
     g.SetSmoothingMode(gd::SmoothingModeAntiAlias);
     for (auto& s : strokes) {
         if (s.points.empty())
             continue;
-        float opacity = s.tool == Tool::marker ? .4f : 1.f;
-        if (s.tool == Tool::laser && s.ended)
-            opacity *= clamp(3.f - float(t - s.ended) / second, 0.f, 1.f);
+        float opacity = s.opacity * .01f;
+        if (const Tick expiry = s.expiry()) {
+            const auto fade = min(second, s.seconds * second / 2);
+            opacity *= clamp(float(expiry - t) / float(fade), 0.f, 1.f);
+        }
         if (opacity <= 0)
             continue;
         gd::Color col((uint32_t(255 * opacity) << 24) | (s.color & 0xffffff));
@@ -163,12 +134,18 @@ void Ink::paint(gd::Graphics& g, Tick t, bool pointer, bool overlay) const {
             g.FillEllipse(&dot, a.X - s.size / 2, a.Y - s.size / 2, s.size, s.size);
         } else if (s.tool == Tool::box)
             g.DrawRectangle(&pen, min(a.X, b.X), min(a.Y, b.Y), abs(a.X - b.X), abs(a.Y - b.Y));
+        else if (s.tool == Tool::ellipse)
+            g.DrawEllipse(&pen, min(a.X, b.X), min(a.Y, b.Y), abs(a.X - b.X), abs(a.Y - b.Y));
         else if (s.tool == Tool::arrow) {
             float angle = atan2f(float(b.Y - a.Y), float(b.X - a.X));
-            float n = s.size * 4.2f;
-            g.DrawLine(&pen, a, b);
-            for (float da : {-.55f, .55f})
-                g.DrawLine(&pen, float(b.X), float(b.Y), b.X - n * cosf(angle + da), b.Y - n * sinf(angle + da));
+            float n = min(max(10.f * dpi, s.size * 4.2f), .45f * std::hypot(float(b.X - a.X), float(b.Y - a.Y)));
+            // Paint the shaft and head together to avoid accumulating opacity at the tip.
+            gd::GraphicsPath arrow;
+            arrow.AddLine(a, b);
+            arrow.StartFigure();
+            arrow.AddLine(b.X - n * cosf(angle - .55f), b.Y - n * sinf(angle - .55f), float(b.X), float(b.Y));
+            arrow.AddLine(float(b.X), float(b.Y), b.X - n * cosf(angle + .55f), b.Y - n * sinf(angle + .55f));
+            g.DrawPath(&pen, &arrow);
         } else
             g.DrawLines(&pen, pts.data(), int(pts.size()));
     }

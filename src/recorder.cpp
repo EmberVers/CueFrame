@@ -139,7 +139,7 @@ void Recorder::start(Scene& state, Settings s, fs::path output, OpenAudio openAu
                         area = state.area;
                         pause = state.paused;
                         base = state.still;
-                        ink = state.ink;
+                        ink = state.ink.snapshot();
                         toolbar = state.toolbar;
                     }
                     // A closed source ends an existing clip normally, including while

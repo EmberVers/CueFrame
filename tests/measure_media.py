@@ -80,8 +80,27 @@ def check_overlay():
  assert ui['oneTakeFps']==45 and video['avg_frame_rate']=='45/1'
  assert (video['width'],video['height'])==(900,560)
  print({'shot':'369x215','fps':ui['oneTakeFps'],'palette':ui['palette']})
+ assert ui['brush']
+ check_ink_timing(ui['inkMovie'])
  check_toolbar_toggle(ui['toolbarToggle'])
  check_toolbar_palette(ui['toolbarPalette'])
+def check_ink_timing(path):
+ # Read actual encoded pixels, independently of the editor's history and timers.
+ movie=cv2.VideoCapture(path)
+ rows=[]
+ try:
+  while True:
+   ok,f=movie.read()
+   if not ok:break
+   rows.append(f[:,90:420].mean(axis=(1,2)))
+ finally:
+  movie.release()
+ rows=np.asarray(rows)
+ assert rows.shape==(45,192)
+ assert 110<rows[0,56]<137 and 15<=(rows[0,:96]>65).sum()<=20
+ assert 70<rows[23,56]<90 and np.all(rows[30:,:96]<48)
+ assert rows[:,136].min()>220 and 3<=(rows[0,96:]>100).sum()<=5
+ print({'alphaAndLifetimeFrames':len(rows)})
 def check_toolbar_palette(report):
  # Exercise the preflight switch and the live palette, including the floating
  # label. The frozen background must still be clean when the switch goes off.
@@ -96,14 +115,19 @@ def check_toolbar_palette(report):
  def has_bar(frame):
   return (frame.max(axis=2)<95).sum()>8000
  def hint_area(frame):
-  b,g,r=cv2.split(frame[200:243].astype(np.int16))
+  b,g,r=cv2.split(frame[186:211].astype(np.int16))
   return ((r>180)&(r-g>55)&(g-b>20)).sum()
  assert has_bar(frames[0]) and not has_bar(frames[-1])
  hints=[n for n,f in enumerate(frames) if hint_area(f)>140]
  assert len(hints)>=4 and hints[0]>0 and hints[-1]<len(frames)-5,hints
  palette=frames[hints[len(hints)//2]]
- b,g,r=cv2.split(palette[244:278].astype(np.int16))
+ # The 512px-wide recording fits the popover above the bottom strip. Assert
+ # separate vertical bands for the tooltip, swatches and undisturbed toolbar.
+ b,g,r=cv2.split(palette[212:243].astype(np.int16))
  assert ((b>170)&(b-r>70)).sum()>22 and ((g>150)&(g-r>55)).sum()>22
+ assert has_bar(palette[244:280])
+ base=frames[0][244:280].astype(np.int16)
+ assert np.abs(base[:,330:]-palette[244:280,330:].astype(np.int16)).mean()<6
  assert np.abs(frames[-1].astype(np.int16)-[232,215,193]).max()<30
  assert cv2.imwrite(str(folder/'toolbar-palette.png'),palette)
  print({'toolbarOnFirstFrame':True,'paletteHintFrames':len(hints)})
