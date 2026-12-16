@@ -110,7 +110,7 @@ if (!$latest.redirect -or $latest.redirect -cnotmatch ("^" + $prefix + '([0-9.]+
     throw 'Expected a tagged CueFrame release from GitHub.'
 }
 $version = $Matches[1]
-if ($version -cnotmatch '^(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){2}\z' -or
+if ($version -cnotmatch '^(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){2}(\.[1-9][0-9]{0,4})?\z' -or
     ($version.Split('.') | Where-Object { [int]$_ -gt 65535 }) -or [version]$version -lt [version]'0.5.6') {
     throw "CueFrame $version is not a supported release. Version 0.5.6 or later is required."
 }

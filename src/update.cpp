@@ -36,9 +36,9 @@ uint64_t fileVersion(const fs::path& path) {
     UINT length{};
     if (!GetFileVersionInfoW(path.c_str(), 0, count, bytes.data()) ||
         !VerQueryValueW(bytes.data(), L"\\", reinterpret_cast<void**>(&info), &length) || length < sizeof(*info) ||
-        info->dwSignature != 0xfeef04bd || LOWORD(info->dwProductVersionLS))
+        info->dwSignature != 0xfeef04bd)
         return 0;
-    return (uint64_t(info->dwProductVersionMS) << 16) | HIWORD(info->dwProductVersionLS);
+    return (uint64_t(info->dwProductVersionMS) << 32) | info->dwProductVersionLS;
 }
 bool valid(const json& record) {
     const auto folder = location(record);

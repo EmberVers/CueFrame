@@ -29,7 +29,7 @@ function Write-CueFrameAtomic([string]$Path, [byte[]]$Bytes) {
 function Read-CueFrameCandidate {
     $manifest = Get-Content -LiteralPath "$root/plugin/plugin.json" -Raw -Encoding UTF8 | ConvertFrom-Json
     $v = $manifest.version
-    if ($manifest.name -cne 'cueframe' -or $v -cnotmatch '^(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){2}\z' -or
+    if ($manifest.name -cne 'cueframe' -or $v -cnotmatch '^(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){2}(\.[1-9][0-9]{0,4})?\z' -or
         [version]$v -le [version]'0.0.0' -or ($v.Split('.') | Where-Object { [int]$_ -gt 65535 }) -or
         (Get-Item -LiteralPath "$root/plugin/bin/CueFrame.exe").VersionInfo.ProductVersion -cne $v) {
         throw 'Build and verify the matching CueFrame version first.'

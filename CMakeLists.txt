@@ -1,10 +1,13 @@
 cmake_minimum_required(VERSION 3.24)
-project(CueFrame VERSION 0.5.6 LANGUAGES C CXX RC)
+project(CueFrame VERSION 0.5.6.1 LANGUAGES C CXX RC)
 set(package_list "${PROJECT_SOURCE_DIR}/tools/package-files.txt")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${package_list}")
 file(STRINGS "${package_list}" package_paths)
 list(JOIN package_paths "\",\n    \"" PACKAGE_PATHS)
 configure_file(src/package_files.h.in generated/package_files.h @ONLY)
+if(NOT PROJECT_VERSION_TWEAK)
+  set(PROJECT_VERSION_TWEAK 0)
+endif()
 configure_file(src/version.h.in generated/version.h @ONLY)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 add_library(zip_reader STATIC .deps/miniz-3.1.2/miniz.c)
@@ -13,7 +16,7 @@ target_compile_definitions(zip_reader PUBLIC MINIZ_NO_STDIO MINIZ_NO_ARCHIVE_WRI
 set(webview "${PROJECT_SOURCE_DIR}/.deps/webview2/build/native")
 add_library(core STATIC src/common.cpp src/storage.cpp src/clipboard.cpp src/keys.cpp src/audio.cpp src/media.cpp src/surface.cpp
     src/window_capture.cpp src/region_capture.cpp src/recorder.cpp src/recording_frame.cpp src/toolbar.cpp src/overlay.cpp
-    src/capture_type.cpp src/tool_hint.cpp src/ink.cpp src/gesture.cpp src/brush_panel.cpp)
+    src/capture_type.cpp src/tool_hint.cpp src/ink.cpp src/gesture.cpp src/brush_panel.cpp src/selection_cursor.cpp)
 target_compile_features(core PUBLIC cxx_std_20)
 target_compile_definitions(core PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
   _WIN32_WINNT=0x0A00 NTDDI_VERSION=0x0A000008 _CRT_SECURE_NO_WARNINGS)

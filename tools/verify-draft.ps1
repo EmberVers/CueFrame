@@ -8,7 +8,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-if ($Tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+\z' -or $Commit -cnotmatch '^[0-9a-f]{40}\z') {
+if ($Tag -cnotmatch '^v(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){2}(\.[1-9][0-9]{0,4})?\z' -or
+    ($Tag.Substring(1).Split('.') | Where-Object { [int]$_ -gt 65535 }) -or $Commit -cnotmatch '^[0-9a-f]{40}\z') {
   throw 'Invalid release identity.'
 }
 $repo = 'EmberVers/CueFrame'

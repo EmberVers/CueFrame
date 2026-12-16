@@ -75,6 +75,7 @@ class Toolbar {
     inline static constexpr uint32_t palette[] = {0xff573e, 0xffcb49, 0x3dd7aa, 0x549bff, 0xd988ff, 0xffffff, 0x171a22};
     inline static constexpr const wchar_t* paletteNames[] = {L"珊瑚红", L"金黄", L"薄荷绿", L"天蓝", L"紫色", L"白色", L"黑色"};
     static int frameRate(Cmd command);
+    static void handPath(Gdiplus::GraphicsPath& path, bool closed);
     int u(float v) const { return int(std::round(v * scale)); }
     SIZE measure(const ToolbarModel& model, float factor);
     SIZE fit(const ToolbarModel& model, int available, float factor);

@@ -622,6 +622,8 @@ struct Harness {
             auto& ink = shot.scene.ink;
             if (!ink.brush.gestures)
                 click(shot, Cmd::gesture);
+            else
+                click(shot, Cmd::pen);
             require(ink.brush.gestures && ink.active == Tool::pen, "gesture toggle did not arm pen");
             auto set = [&](Cmd property, int index, const wchar_t* preview) {
                 click(shot, property);
@@ -802,10 +804,12 @@ struct Harness {
                 confirmTwice(shot, {1, 45});
                 require(shot.ready() && image.path.empty(), "edge double click finished the capture");
                 auto at = MAKELPARAM(98, 72);
+                click(shot, Overlay::Cmd::pen);
                 SendMessageW(shot.rootWnd, WM_LBUTTONDOWN, MK_LBUTTON, at);
                 SendMessageW(shot.rootWnd, WM_LBUTTONUP, 0, at);
-                click(shot, Overlay::Cmd::pen);
+                click(shot, Overlay::Cmd::point);
                 require(shot.scene.ink.strokes.size() == 1, "single click lost its ink");
+                click(shot, Overlay::Cmd::pen);
                 for (bool move : {true, false}) {
                     auto count = shot.scene.ink.strokes.size();
                     SendMessageW(shot.rootWnd, WM_LBUTTONDOWN, MK_LBUTTON, at);
@@ -851,12 +855,44 @@ struct Harness {
         SendMessageW(canvas, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(368, 214));
         SendMessageW(canvas, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(429, 239));
         SendMessageW(canvas, WM_LBUTTONUP, 0, MAKELPARAM(429, 239));
-        click(*owner.overlay, Overlay::Cmd::point);
+        auto& readyShot = *owner.overlay;
+        auto checkGrip = [&](Overlay& picker) {
+            POINT center{width(picker.choice) / 2, height(picker.choice) / 2};
+            auto hand = picker.canvasCursor(center);
+            require(picker.scene.ink.active == Tool::pointer && hand && hand == picker.hands[0] &&
+                        picker.canvasCursor({1, center.y}) == LoadCursorW(nullptr, IDC_SIZEWE) &&
+                        picker.canvasCursor({1, 1}) == LoadCursorW(nullptr, IDC_SIZENWSE),
+                    "default selection hand or resize cursors missing");
+            require(ClientToScreen(picker.rootWnd, &center) && WindowFromPoint(center) == picker.rootWnd &&
+                        !(GetWindowLongPtrW(picker.rootWnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT),
+                    "selection center cannot take pointer input");
+        };
+        checkGrip(readyShot);
         SendMessageW(canvas, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(50, 50));
+        require(readyShot.hands[1] && GetCursor() == readyShot.hands[1] &&
+                    readyShot.hands[1] != readyShot.hands[0] && GetCapture() == canvas,
+                "selection did not close the hand on press");
         SendMessageW(canvas, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(70, 80));
+        require(readyShot.choice.left == 120 && readyShot.choice.top == 130, "selection did not follow pointer");
         SendMessageW(canvas, WM_LBUTTONUP, 0, MAKELPARAM(50, 50));
-        require(owner.overlay->choice.left == 120 && owner.overlay->choice.top == 130,
+        require(readyShot.choice.left == 120 && readyShot.choice.top == 130 && GetCursor() == readyShot.hands[0] &&
+                    readyShot.scene.ink.strokes.empty() && !readyShot.edge && GetCapture() != canvas,
                 "moving the ready selection failed");
+        Surface hands(128, 48);
+        std::fill_n(hands.pixels, 128 * 48, 0xff8292a5);
+        for (int i = 0; i < 2; ++i) {
+            require(DrawIconEx(hands.dc, i * 64 + 16, 8, readyShot.hands[i], 32, 32, 0, nullptr, DI_NORMAL),
+                    "could not render grab cursor");
+        }
+        GdiFlush();
+        hands.png(dir / L"grab-cursors.png");
+        // Capture can be taken by another window before the button-up event.
+        SendMessageW(canvas, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(50, 50));
+        SendMessageW(canvas, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(64, 50));
+        ReleaseCapture();
+        auto atLoss = readyShot.choice;
+        SendMessageW(canvas, WM_MOUSEMOVE, 0, MAKELPARAM(125, 70));
+        require(EqualRect(&atLoss, &readyShot.choice) && !readyShot.edge, "lost capture left a stuck grab");
         visibleReady(*owner.overlay);
         require(owner.overlay->scene.still->w == 430 && owner.overlay->scene.still->h == 240,
                 "screenshot resizing failed");
@@ -918,9 +954,46 @@ struct Harness {
         select(o, {650, 340}, {282, 126});
         require(!o.target && width(o.choice) == 369 && height(o.choice) == 215, "fixed video selection failed");
         visibleReady(o);
+        checkGrip(o);
+        const auto fixed = o.choice;
+        auto expectedArea = fixed;
+        OffsetRect(&expectedArea, -39, 21);
+        // An outlying source pixel distinguishes a new crop from a translated frozen image.
+        o.sheet.pixels[(expectedArea.top - o.world.top + 16) * o.sheet.w +
+                       expectedArea.left - o.world.left + 16] = 0xffca4402;
+        SendMessageW(o.rootWnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(181, 100));
+        SendMessageW(o.rootWnd, WM_LBUTTONUP, 0, MAKELPARAM(142, 121));
+        require(EqualRect(&o.choice, &expectedArea) && EqualRect(&o.scene.area, &expectedArea) &&
+                    o.scene.still->pixels[16 * o.scene.still->w + 16] == 0xffca4402 && o.scene.ink.strokes.empty(),
+                "release-only video drag did not move and recrop the selection");
+        visibleReady(o);
+        SendMessageW(o.rootWnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(90, 80));
+        SendMessageW(o.rootWnd, WM_LBUTTONUP, 0, MAKELPARAM(90, 80));
+        SendMessageW(o.rootWnd, WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(90, 80));
+        SendMessageW(o.rootWnd, WM_LBUTTONUP, 0, MAKELPARAM(129, 59));
+        require(o.ready() && !o.recorder && EqualRect(&o.choice, &fixed), "click then drag started recording");
+        SendMessageW(o.rootWnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(90, 80));
+        SendMessageW(o.rootWnd, WM_LBUTTONUP, 0, MAKELPARAM(o.world.left - fixed.left + 20, 112));
+        require(o.choice.left == o.world.left && o.choice.top == fixed.top + 32 &&
+                    width(o.choice) == 369 && height(o.choice) == 215, "one blocked axis stopped both axes");
+        doc["grab"] = "default screenshot and video, live drag, recrop, quick release, double-click drag, bounds, capture loss";
         click(o, Overlay::Cmd::fps60);
         click(o, Overlay::Cmd::reselect);
         require(o.selecting(), "reselect from video did not return to the picker");
+        select(o, {300, 300}, {307, 307});
+        checkGrip(o);
+        SendMessageW(o.rootWnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(4, 4));
+        SendMessageW(o.rootWnd, WM_LBUTTONUP, 0, MAKELPARAM(33, 21));
+        require(o.choice.left == 329 && o.choice.top == 317 && width(o.choice) == 8 && height(o.choice) == 8,
+                "resize handles swallowed a narrow selection");
+        click(o, Overlay::Cmd::reselect);
+        select(o, {300, 300}, {300, 300});
+        require(o.target == sample && o.follow, "window was not snapped before dragging");
+        SendMessageW(o.rootWnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(200, 200));
+        SendMessageW(o.rootWnd, WM_LBUTTONUP, 0, MAKELPARAM(178, 188));
+        require(!o.target && !o.scene.window && !o.follow && o.choice.left == 78 && o.choice.top == 88 &&
+                    width(o.choice) == 900 && height(o.choice) == 560, "drag did not detach from the snapped window");
+        click(o, Overlay::Cmd::reselect);
         select(o, {300, 300}, {300, 300});
         require(o.target == sample && o.scene.window == sample && o.config.fps == 60,
                 "click selection lost the target or fps");

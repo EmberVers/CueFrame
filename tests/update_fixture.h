@@ -3,6 +3,7 @@
 #include "version.h"
 #include "fixtures.h"
 #include "install_fixture.h"
+#include "instance.h"
 
 namespace cf {
 void setTestRoot(const fs::path&);
@@ -65,8 +66,13 @@ inline int checkUpdatePackage(const fs::path& dir, bool online) {
         require(versionNumber("0.10.0") > versionNumber("0.9.99") &&
                     versionNumber("1.0.0") > versionNumber("0.65535.65535"),
                 "non-numeric comparison");
-        for (const auto v :
-             {"", "0.0.0", "v1.2.3", "1.0.1-beta", "1.2", "1.2.3.0", "1.2.65536", "1.02.3", "../1.0.0"})
+        require(versionNumber(CUEFRAME_VERSION) == InstanceGate::version() &&
+                    versionNumber("0.5.6.1") == versionNumber("0.5.6") + 1 &&
+                    versionNumber("0.5.6.10") > versionNumber("0.5.6.9") &&
+                    versionNumber("0.5.6.65535") + 1 == versionNumber("0.5.7"),
+                "revision comparison differs from Windows version order");
+        for (const auto v : {"", "0.0.0", "v1.2.3", "1.0.1-beta", "1.2", "1.2.3.0", "1.2.65536", "1.02.3", "../1.0.0",
+                             "1.2.3.", "1.2.3.01", "1.2.3.65536", "1.2.3.4.5"})
             require(!versionNumber(v), "invalid version accepted");
         auto rejects = [](auto fn) {
             try {

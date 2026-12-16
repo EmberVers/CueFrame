@@ -44,7 +44,7 @@ function Assert-CueFrameFailure([string]$Reason) {
     }
     throw "Expected failure: $Reason"
 }
-foreach ($invalid in @('0.5.5','0.5.6.1','01.0.0','0.65536.0','0.5')) {
+foreach ($invalid in @('0.5.5','0.5.6.0','0.5.6.01','0.5.6.65536','0.5.6.1.2','01.0.0','0.65536.0','0.5')) {
     $fixture.version = $invalid
     Assert-CueFrameFailure 'not a supported release'
 }
@@ -55,7 +55,10 @@ $fixture.redirect = $cdn
 $fixture.extra = '  not-a-second-asset'
 Assert-CueFrameFailure 'Invalid SHA256SUMS'
 $fixture.extra = ''
-Assert-CueFrameFailure 'ZIP checksum mismatch'
+foreach ($valid in @('0.5.6','0.5.6.1','0.5.6.65535')) {
+    $fixture.version = $valid
+    Assert-CueFrameFailure 'ZIP checksum mismatch'
+}
 
 $exe = Join-Path $root 'plugin/bin/CueFrame.exe'
 $version = (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion

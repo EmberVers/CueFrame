@@ -207,8 +207,11 @@ static json describe(const Peer& p) {
                             &state) &&
         state > 0 && state < std::size(names))
         info["observer"] = {{"state", names[state]}, {"toolbar", describe(w.observerTools)}};
-    info["version"] = std::to_string(p.build >> 48) + "." + std::to_string((p.build >> 32) & 65535) + "." +
-                      std::to_string((p.build >> 16) & 65535);
+    auto version = std::to_string(p.build >> 48) + "." + std::to_string((p.build >> 32) & 65535) + "." +
+                   std::to_string((p.build >> 16) & 65535);
+    if (p.build & 65535)
+        version += "." + std::to_string(p.build & 65535);
+    info["version"] = std::move(version);
     return info;
 }
 // This upgrade path is needed only for launchers predating state IPC.

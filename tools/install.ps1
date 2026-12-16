@@ -56,7 +56,9 @@ if (!$NoShortcut) {
   $entry=$shell.CreateShortcut($shortcut)
   if((Test-Path -LiteralPath $shortcut) -and ($entry.TargetPath -notlike "*\cueframe-local\cueframe\*\bin\CueFrame.exe")){
     $desktop = Join-Path $env:LOCALAPPDATA 'Programs\CueFrame'
-    if ($entry.TargetPath -match ('^'+[regex]::Escape($desktop)+'\\[0-9]+\.[0-9]+\.[0-9]+\\plugin\\bin\\CueFrame\.exe$')) {
+    $folder = '(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){2}(\.[1-9][0-9]{0,4})?'
+    if ($entry.TargetPath -match ('^'+[regex]::Escape($desktop)+'\\(?<version>'+$folder+')\\plugin\\bin\\CueFrame\.exe\z') -and
+        !($Matches.version.Split('.') | Where-Object { [int]$_ -gt 65535 })) {
       Write-Output "CueFrame $($manifest.version) plugin is ready. Kept the desktop shortcut."
       return
     }

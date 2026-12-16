@@ -117,11 +117,11 @@ string assetPath(const string& version) {
 }
 } // namespace
 uint64_t versionNumber(std::string_view text) {
+    // Match VERSIONINFO and the single-instance handshake. A missing revision
+    // has value zero, but only the three-part spelling is canonical for it.
     uint64_t number = 0;
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
         auto end = text.find('.');
-        if ((i == 2) != (end == std::string_view::npos))
-            return 0;
         auto part = text.substr(0, end);
         if (part.empty() || part.size() > 5 || (part.size() > 1 && part.front() == '0'))
             return 0;
@@ -130,10 +130,14 @@ uint64_t versionNumber(std::string_view text) {
         if (result.ec != std::errc{} || result.ptr != part.data() + part.size() || n > 65535)
             return 0;
         number = (number << 16) | n;
-        if (i < 2)
-            text.remove_prefix(end + 1);
+        if (end == std::string_view::npos) {
+            if (i == 2)
+                return number << 16;
+            return i == 3 && n ? number : 0;
+        }
+        text.remove_prefix(end + 1);
     }
-    return number;
+    return 0;
 }
 Release parseRelease(const json& doc) {
     constexpr auto invalid = "发布信息不完整，请稍后重试";

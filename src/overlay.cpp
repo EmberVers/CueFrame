@@ -81,6 +81,12 @@ Overlay::~Overlay() {
         DestroyWindow(bar);
     if (rootWnd)
         DestroyWindow(rootWnd);
+    for (auto hand : hands)
+        if (hand) {
+            if (GetCursor() == hand)
+                SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+            DestroyCursor(hand);
+        }
 }
 void Overlay::begin(bool video, Settings s, std::function<void(Result)> cb) {
     done = std::move(cb);
@@ -359,7 +365,7 @@ void Overlay::confirm() {
     scene.area = choice;
     scene.window = follow ? target : nullptr;
     scene.ink.dpi = toolbar.scale;
-    scene.ink.active = wantVideo ? Tool::pointer : Tool::pen;
+    scene.ink.active = Tool::pointer;
     scene.still = std::make_shared<Surface>();
     scene.still->crop(sheet, local(choice, world));
     selection.release();
@@ -426,6 +432,7 @@ void Overlay::revealTools() {
 void Overlay::selectAgain() {
     tap.reset();
     completingTap = false;
+    edge = 0;
     dismissProperty();
     shade.reset();
     hint(-1);
@@ -445,7 +452,7 @@ void Overlay::selectAgain() {
     SetFocus(rootWnd);
 }
 void Overlay::adjust(RECT r) {
-    if (r.left < world.left || r.right > world.right || r.top < world.top || r.bottom > world.bottom ||
+    if (EqualRect(&choice, &r) || r.left < world.left || r.right > world.right || r.top < world.top || r.bottom > world.bottom ||
         width(r) < 8 || height(r) < 8)
         return;
     scene.ink.transform([&](POINT& p) {
@@ -461,17 +468,40 @@ void Overlay::adjust(RECT r) {
     paintBoard();
     layout();
 }
+void Overlay::dragArea(POINT screen) {
+    if (!ready())
+        return;
+    RECT r = was;
+    const auto dx = screen.x - origin.x, dy = screen.y - origin.y;
+    if (edge == moveArea) {
+        // A full-width selection can still slide vertically, and vice versa.
+        OffsetRect(&r, clamp(dx, world.left - was.left, world.right - was.right),
+                   clamp(dy, world.top - was.top, world.bottom - was.bottom));
+    } else {
+        if (edge & 1)
+            r.left = clamp(was.left + dx, world.left, was.right - 8);
+        if (edge & 2)
+            r.right = clamp(was.right + dx, was.left + 8, world.right);
+        if (edge & 4)
+            r.top = clamp(was.top + dy, world.top, was.bottom - 8);
+        if (edge & 8)
+            r.bottom = clamp(was.bottom + dy, was.top + 8, world.bottom);
+    }
+    adjust(r);
+}
 int Overlay::handleAt(POINT p) {
     if (view != View::ready)
         return 0;
-    int hit = 0, b = u(8);
-    if (p.x < b)
+    // Reserve an interior grip even on an 8 px selection or at high DPI.
+    const int bx = min<int>(u(8), width(choice) / 4), by = min<int>(u(8), height(choice) / 4);
+    int hit = 0;
+    if (p.x < bx)
         hit |= 1;
-    else if (p.x >= width(choice) - b)
+    else if (p.x >= width(choice) - bx)
         hit |= 2;
-    if (p.y < b)
+    if (p.y < by)
         hit |= 4;
-    else if (p.y >= height(choice) - b)
+    else if (p.y >= height(choice) - by)
         hit |= 8;
     return hit;
 }
@@ -782,7 +812,7 @@ void Overlay::dragTap() {
     if (click->mark)
         scene.ink.begin(click->at, toolbar.palette[toolbar.swatch]);
     else if (scene.ink.active == Tool::pointer) {
-        edge = 16;
+        edge = moveArea;
         was = choice;
     }
 }
@@ -1235,34 +1265,12 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_SETCURSOR: {
         POINT q = mouseScreen();
         ScreenToClient(tools ? bar : h, &q);
-        LPCWSTR id = IDC_CROSS;
         if (tools) {
             const int at = hit(q);
             const bool info = at >= 0 && toolbar.items[at].id == Cmd::level && (view != View::ready || !target);
-            id = at < 0 || info ? IDC_ARROW : at == 0 ? IDC_SIZEALL : IDC_HAND;
-        } else if (view != View::selection) {
-            switch (handleAt(q)) {
-            case 1:
-            case 2:
-                id = IDC_SIZEWE;
-                break;
-            case 4:
-            case 8:
-                id = IDC_SIZENS;
-                break;
-            case 5:
-            case 10:
-                id = IDC_SIZENWSE;
-                break;
-            case 6:
-            case 9:
-                id = IDC_SIZENESW;
-                break;
-            default:
-                id = scene.ink.active == Tool::pointer ? (view == View::ready ? IDC_SIZEALL : IDC_ARROW) : IDC_CROSS;
-            }
-        }
-        SetCursor(LoadCursorW(nullptr, id));
+            SetCursor(LoadCursorW(nullptr, at < 0 || info ? IDC_ARROW : at == 0 ? IDC_SIZEALL : IDC_HAND));
+        } else
+            SetCursor(canvasCursor(q));
         return TRUE;
     }
     case WM_PAINT: {
@@ -1310,13 +1318,20 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             changeTool(Tool::pointer);
         return 0;
     case WM_CAPTURECHANGED:
-        completingTap = false;
+        if (!tools && ready()) {
+            completingTap = false;
+            edge = 0;
+            if (tap && !tap->due)
+                tap.reset();
+        }
         return 0;
     case WM_LBUTTONDBLCLK:
         if (!tools && ready() && tap && tap->due && !toolbar.panel && !handleAt(p)) {
             completingTap = true;
             origin = p;
             SetCapture(h);
+            if (scene.ink.active == Tool::pointer)
+                SetCursor(gripCursor(true));
             return 0;
         }
         [[fallthrough]];
@@ -1357,6 +1372,8 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (!edge && ready()) {
             origin = eventScreen();
             tap = Tap{p, 0, scene.ink.active != Tool::pointer && scene.ink.active != Tool::lens};
+            if (scene.ink.active == Tool::pointer)
+                SetCursor(gripCursor(true));
             return 0;
         }
         if (edge) {
@@ -1420,20 +1437,7 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             dragTap();
         }
         if (edge) {
-            POINT q = eventScreen();
-            int dx = q.x - origin.x, dy = q.y - origin.y;
-            RECT r = was;
-            if (edge & 1)
-                r.left += dx;
-            if (edge & 2)
-                r.right += dx;
-            if (edge & 4)
-                r.top += dy;
-            if (edge & 8)
-                r.bottom += dy;
-            if (edge & 16)
-                OffsetRect(&r, dx, dy);
-            adjust(r);
+            dragArea(eventScreen());
             return 0;
         }
         if (scene.paused)
@@ -1451,21 +1455,42 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_LBUTTONUP: {
-        const bool complete = std::exchange(completingTap, false);
-        if (GetCapture() == h)
-            ReleaseCapture();
-        if (complete) {
-            // Wait for the second release so it cannot fall through to the
-            // underlying application or become a click in the new recording.
-            if (!ready())
-                return 0;
-            if (nearTap(p, origin) && !handleAt(p)) {
-                tap.reset();
-                action(wantVideo ? Cmd::record : Cmd::png);
+        auto release = [&] {
+            if (GetCapture() == h)
+                ReleaseCapture();
+        };
+        if (!tools && ready()) {
+            // Finish before ReleaseCapture synchronously clears the drag state.
+            if (std::exchange(completingTap, false)) {
+                if (nearTap(p, origin) && !handleAt(p)) {
+                    tap.reset();
+                    release();
+                    action(wantVideo ? Cmd::record : Cmd::png);
+                    return 0;
+                }
+                resumeDrag();
+            }
+            if (tap && !tap->due) {
+                if (nearTap(p, tap->at)) {
+                    tap->due = now() + Tick(GetDoubleClickTime()) * second / 1000;
+                    release();
+                    SetCursor(canvasCursor(p));
+                    return 0;
+                }
+                dragTap();
+            }
+            if (edge) {
+                // A fast or remote drag can arrive with no intermediate mouse move.
+                auto at = eventScreen();
+                dragArea(at);
+                edge = 0;
+                release();
+                ScreenToClient(rootWnd, &at);
+                SetCursor(canvasCursor(at));
                 return 0;
             }
-            resumeDrag();
         }
+        release();
         if (tools) {
             int wasDown = std::exchange(toolbar.down, -1);
             if (wasDown > 0 && toolbar.items[wasDown].id == Cmd::slider) {
@@ -1489,19 +1514,8 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 tap = Tap{{}, now() + Tick(GetDoubleClickTime()) * second / 1000};
             return 0;
         }
-        if (tap && !tap->due) {
-            if (nearTap(p, tap->at)) {
-                tap->due = now() + Tick(GetDoubleClickTime()) * second / 1000;
-                return 0;
-            }
-            dragTap();
-        }
         if (scene.paused)
             return 0;
-        if (edge) {
-            edge = 0;
-            return 0;
-        }
         {
             std::lock_guard guard(scene.lock);
             scene.ink.move(p);

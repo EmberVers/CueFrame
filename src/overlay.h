@@ -94,6 +94,11 @@ class Overlay {
     void resumeDrag();
     bool drag = false, wantVideo = true, follow = false, closing = false;
     bool frozenStart = false, visibleBoard = true, parkedSelection = false;
+    static constexpr int moveArea = 16;
+    std::array<HCURSOR, 2> hands{};
+    HCURSOR gripCursor(bool closed);
+    HCURSOR canvasCursor(POINT p);
+    void dragArea(POINT screen);
     int edge = 0, ticks = 0;
     std::array<bool, 4> keys{};
     Bindings bindings = getBindings();

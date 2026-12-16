@@ -30,7 +30,7 @@ if ($Auto) {
 } else {
   $Version = $current
 }
-if ($Version -cnotmatch '^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\z' -or
+if ($Version -cnotmatch '^(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){2}(\.[1-9][0-9]{0,4})?\z' -or
     [version]$Version -lt [version]$current -or [version]$Version -le [version]'0.0.0' -or
     ($Version.Split('.') | Where-Object { [int]$_ -gt 65535 })) { throw "Invalid release version: $Version" }
 if ($current -cne $Version) {

@@ -29,7 +29,11 @@ struct StudioProbe {
         const bool uninvited = id == "uninvited";
         if (!validToken(id))
             id.clear();
-        auto version = (2ULL << 32) | (uint64_t(patch) << 16);
+        // The first upgrade in instances.py changes only the revision (0.2.4 -> 0.2.4.1).
+        auto version = (2ULL << 32) | (patch == 5 ? (4ULL << 16) + 1 : uint64_t(patch) << 16);
+        // Only the second process can see the window that owns the draft.
+        if (patch == 5 && !draft)
+            require(InstanceGate::windowStatus().value("version", "") == "0.2.4.1", "revision lost from owner status");
         const bool legacy = patch == 1;
         if (!legacy && !gate.enter(id, version, false, updateChild || uninvited)) {
             writeFile(file, R"({"state":"redirected"})");

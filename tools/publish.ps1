@@ -11,7 +11,9 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:GITHUB_REPOSITORY -cne $repo -or
 $info = gh api "repos/$repo" | ConvertFrom-Json
 if ($info.id -ne 1495126172 -or $info.owner.type -ne 'User' -or $info.private) { throw 'Unexpected publication target.' }
 $v = (Get-Content -Raw -Encoding UTF8 plugin/plugin.json | ConvertFrom-Json).version
-if ($v -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+\z' -or (Get-Item plugin/bin/CueFrame.exe).VersionInfo.ProductVersion -cne $v) {
+if ($v -cnotmatch '^(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){2}(\.[1-9][0-9]{0,4})?\z' -or
+    ($v.Split('.') | Where-Object { [int]$_ -gt 65535 }) -or
+    (Get-Item plugin/bin/CueFrame.exe).VersionInfo.ProductVersion -cne $v) {
   throw 'Unverified version.'
 }
 $tag = "v$v"
@@ -44,12 +46,17 @@ $entry = Get-CueFrameRelease
 $title = "CueFrame $v"
 $note = $env:RELEASE_NOTES
 if (!$note) { $note = "查看[本次代码变化](https://github.com/$repo/compare/$($latest.tag_name)...$tag)。" }
+$upgrade = if (([version]$v).Revision -gt 0) {
+  '0.5.6 及更早版本无法识别四段版本号。请完成当前操作后，按上面的步骤手动安装本次更新。'
+} else {
+  '从 0.5.0 起，有新版本时点击气泡左侧的下载箭头即可更新。也可以在「设置 → 更新」中手动检查。'
+}
 $body = @(
   $note, '',
   '## Windows x64',
   ("下载 [$zip](https://github.com/$repo/releases/download/$tag/$zip)，完整解压后双击 " + '`Install.cmd`。支持标准 MCP 和 CLI，无需 Codex。'),
   '',
-  '从 0.5.0 起，有新版本时点击气泡左侧的下载箭头即可更新。也可以在「设置 → 更新」中手动检查。',
+  $upgrade,
   '',
   '0.4.x 及更早版本需手动升级一次。完成录制后从托盘退出，再使用新版安装入口。Codex 专用面板可按仓库说明另行接入。',
   '',

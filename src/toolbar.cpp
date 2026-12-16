@@ -56,7 +56,7 @@ SIZE Toolbar::measure(const ToolbarModel& model, float factor) {
         return {x - u(2) + u(gate::space + gate::lineWidth), h};
     }
     add(Cmd::level, L"",
-        model.ready() ? (model.target ? L"切换跟随窗口与固定区域" : L"固定选区 · 拖边缘微调，方向键移动")
+        model.ready() ? (model.target ? L"切换跟随窗口与固定区域" : L"拖动内部移动，拖动边缘缩放")
                             : L"录制时长与麦克风电平",
         model.ready() ? 112 : 116);
     group();
@@ -313,6 +313,15 @@ bool Toolbar::paint(const ToolbarModel& model, const CaptureType& type) {
             break;
         }
         case Cmd::point:
+            if (model.ready()) {
+                gd::GraphicsPath hand;
+                handPath(hand, false);
+                float k = scale * 0.68f;
+                gd::Matrix center(k, 0.f, 0.f, k, cx - 15.5f * k, cy - 15.f * k);
+                hand.Transform(&center);
+                g.DrawPath(&p, &hand);
+                break;
+            }
             line(-6, -8, 7, 2);
             line(7, 2, 1, 2);
             line(1, 2, 4, 8);
