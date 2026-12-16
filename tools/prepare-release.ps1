@@ -50,6 +50,9 @@ if ($current -cne $Version) {
 $zip = "CueFrame-$Version-win-x64.zip"
 $hash = (Get-FileHash -LiteralPath "dist/$zip" -Algorithm SHA256).Hash.ToLowerInvariant()
 & python -X utf8 tests/updates.py
+if ($LASTEXITCODE -ne 0) { throw 'Update validation failed.' }
+& ./tests/bootstrap.ps1
+& python -B -X utf8 tests/agent_stdio.py
 if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath "dist/$zip").Hash -ne $hash) {
   throw 'The package failed validation or changed during verification.'
 }

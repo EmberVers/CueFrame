@@ -2,6 +2,7 @@
 #include "update.h"
 #include "version.h"
 #include "fixtures.h"
+#include "install_fixture.h"
 
 namespace cf {
 void setTestRoot(const fs::path&);
@@ -131,6 +132,10 @@ inline int checkUpdatePackage(const fs::path& dir, bool online) {
                 }
             }
             auto binary = stage(r, zip, old);
+            if (!online) {
+                checkInstall(binary.parent_path().parent_path().parent_path());
+                doc["desktopInstall"] = true;
+            }
             require(fs::is_regular_file(binary) && installed(old).empty(), "staging switched the active version");
             require(rejects([&] { activate(binary, "9.9.9"); }), "wrong activation accepted");
             activate(fs::canonical(binary), r.version);

@@ -15,6 +15,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         return *result;
     }
     if (mode == L"--cli") {
+        // Explorer starts Install.cmd in a console. Preserve pipes used by agents.
+        if (auto out = GetStdHandle(STD_OUTPUT_HANDLE); !out || out == INVALID_HANDLE_VALUE)
+            AttachConsole(ATTACH_PARENT_PROCESS);
         cf::vector<cf::string> parts;
         for (int i = 2; i < argc; ++i)
             parts.push_back(cf::utf8(arg(i)));

@@ -54,7 +54,14 @@ if (!$NoShortcut) {
   $shortcut=Join-Path $programs ($name+'.lnk')
   $shell=New-Object -ComObject WScript.Shell
   $entry=$shell.CreateShortcut($shortcut)
-  if((Test-Path -LiteralPath $shortcut) -and ($entry.TargetPath -notlike "*\cueframe-local\cueframe\*\bin\CueFrame.exe")){throw 'The shortcut name is in use.'}
+  if((Test-Path -LiteralPath $shortcut) -and ($entry.TargetPath -notlike "*\cueframe-local\cueframe\*\bin\CueFrame.exe")){
+    $desktop = Join-Path $env:LOCALAPPDATA 'Programs\CueFrame'
+    if ($entry.TargetPath -match ('^'+[regex]::Escape($desktop)+'\\[0-9]+\.[0-9]+\.[0-9]+\\plugin\\bin\\CueFrame\.exe$')) {
+      Write-Output "CueFrame $($manifest.version) plugin is ready. Kept the desktop shortcut."
+      return
+    }
+    throw 'The shortcut name is in use.'
+  }
   $entry.TargetPath=$bin
   $entry.WorkingDirectory=$dest
   $entry.IconLocation="$bin,0"

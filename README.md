@@ -1,14 +1,22 @@
 # CueFrame
 
-在 Windows 上框选画面，边讲边画。麦克风、系统声音、指针和标注按同一条时间线录进 MP4，也可以只截一张 PNG。截图双击即复制，录屏停止即复制。
+在 Windows 上框选画面，边讲边画。麦克风、系统声音、指针和标注按同一条时间线录进 MP4，也可以只截一张 PNG。截图双击即复制，录屏停止即复制。可独立运行，也能通过标准 MCP 或命令行接入不同助手。
 
 [下载最新版 · Windows x64](https://github.com/EmberVers/CueFrame/releases/latest) · [查看发布记录](https://github.com/EmberVers/CueFrame/releases) · [反馈问题](https://github.com/EmberVers/CueFrame/issues)
 
 ![框选中间一行，区外变暗，工具条显示音源、帧率、定格和标注工具。示例使用合成画面。](docs/selection.png)
 
+## 交给助手安装
+
+> 请在这台电脑上安装并启动 https://github.com/EmberVers/CueFrame ，接入当前助手并验证可用。
+
+**给执行安装的 Agent**　Windows x64 上下载仓库的 [tools/bootstrap.ps1](https://raw.githubusercontent.com/EmberVers/CueFrame/Dev/tools/bootstrap.ps1)，检查后在本机用 Windows PowerShell 5.1 或 PowerShell 7 运行。也可以在仓库根目录运行 `Install.cmd`。脚本会获取并校验最新正式包。无需克隆源码、配编译器或安装另一款助手。
+
+安装成功返回 JSON。读取 `mcpConfig` 指向的配置，把其中的 `mcpServers.cueframe` 按当前客户端支持的方式接入，保留现有服务。验证工具列表并只读调用 `cueframe_settings`。不支持 MCP 的助手用返回的 `executable` 执行 `--cli status`。核对 `window.version`、`window.state` 和可见状态。若客户端需重载连接，明确说明。不要为验证而录屏、开启麦克风或读取历史。
+
 ## 快速开始
 
-1. 在最新版发布页下载文件名以 `win-x64.zip` 结尾的便携包，解压到准备长期使用的目录。直接运行 `plugin\bin\CueFrame.exe`，保留相邻的界面和资源文件。独立使用无需安装 Codex 或 FFmpeg。
+1. 下载最新版的 `win-x64.zip`，完整解压，双击 `Install.cmd`。程序会安装到当前用户的程序目录，创建开始菜单入口并显示气泡。只想便携使用时，直接运行 `plugin\bin\CueFrame.exe`，保留相邻的界面和资源文件。无需安装 Codex 或 FFmpeg。
 2. 点「录屏讲解」或「截图标注」，拖动框选或单击吸附窗口。松手后可以微调范围、选择帧率和音源，再开始录制。
 3. 截图时双击选区内部、按 Enter 或点相机，直接复制 PNG。录屏时双击选区内部、按 Enter 或点圆形录制键开始，点方形停止键或按完成快捷键复制 MP4。切回目标应用按 Ctrl+V 粘贴。
 
@@ -38,7 +46,7 @@
 
 从 0.5.0 起，发现新版时，气泡左侧会出现下载箭头。悬停可看版本号，点一下就会校验、安装并重启。没有更新时，气泡只保留录屏、截图和展开。也可在「设置 → 更新」中手动检查或关闭自动检查。
 
-- 0.4.x 及更早版本需手动升级一次。先完成录制，从右下角托盘退出，再将新版 ZIP 解压到原目录。装过 Codex 插件的用户在同一目录重新运行 `Install.cmd`，重开需要新版插件的 Codex 会话。
+- 0.4.x 及更早版本需手动升级一次。先完成录制，从右下角托盘退出，解压新版 ZIP 并运行 `Install.cmd`。需要 Codex 专用面板时，在原注册目录更新插件。
 - 应用运行时默认每天向 [EmberVers/CueFrame 的正式发布页](https://github.com/EmberVers/CueFrame/releases/latest) 检查一次。检查不上传截图、录屏、快捷键或设备信息。只有点击更新才会下载软件。网络故障时可继续采集。
 - 优先读取正式版的 `SHA256SUMS.txt`，入口不可用时再查询 GitHub API。下载后核对 SHA-256、包内文件、程序及插件版本。新版放在 `%LOCALAPPDATA%\CueFrame\Updates`，首次加载界面成功后切换默认版本。保留原来的便携目录或 Codex 安装入口，重开时会转入新版。若需要完全离线搬迁，请下载最新版 ZIP。
 - 录制、框选、试听、待处理草稿或面板回执会阻止重启。在下载中开始采集时，完成操作后再点一次更新。已打开的 Codex 连接保持运行，新连接使用更新后的程序。Codex 插件清单仍显示注册来源的版本，实际窗口版本可用 `--cli status` 查看。
@@ -56,9 +64,13 @@ pwsh -File tools/prepare-release.ps1
 
 打包和更新测试成功后，脚本将 ZIP 和校验信息写入当前账户的 `%LOCALAPPDATA%\CueFrame\Updates\Development`。开启自动检查时，空闲应用约每 15 秒检查本地候选包，GitHub 仍按原频率检查。刚启用时可在设置中点「检查更新」。点击更新才会校验、安装和重启。用 `pwsh -File tools/local-channel.ps1 -Action Disable` 关闭本地渠道，已安装版本不变。
 
+### 接入其他助手
+
+支持标准 MCP stdio 的客户端可以使用安装回执中 `mcpConfig` 指向的文件。程序路径是绝对路径，启动参数为 `--mcp`。便携版可以用 `CueFrame.exe --cli mcp-config` 查看本机配置。如果客户端不支持内嵌面板，调用 `cueframe_open` 并传入 `{"view":"bubble"}` 即可打开原生气泡。安装程序只生成自己的配置文件，不会覆盖任何客户端的设置。
+
 ### 接入 Codex（可选）
 
-安装好 Codex CLI 后，在解压目录双击 `Install.cmd`，注册本地插件和开始菜单入口。若安装脚本受限，可在解压目录执行以下命令，只注册插件。
+如需 Codex 专用内嵌面板，安装好 Codex CLI 后，从已安装版本的根目录运行 `powershell.exe -NoProfile -File tools\install.ps1 -NoShortcut` 注册插件。也可在同一目录执行以下命令。若已注册同名来源，沿用原目录，不要重复注册同名 MCP 服务。
 
 ```powershell
 codex plugin marketplace add .
@@ -115,7 +127,7 @@ $exe = (Resolve-Path .\plugin\bin\CueFrame.exe).Path
 
 ## 从源码构建
 
-源码压缩包不含可执行程序。只想使用 CueFrame 时，请下载 [Releases](https://github.com/EmberVers/CueFrame/releases) 里的 `win-x64.zip`。
+源码压缩包不含可执行程序。只想使用 CueFrame 时，直接运行仓库根目录的 `Install.cmd` 获取正式版。
 
 安装 Visual Studio 2022 或 2026 的 C++ 桌面开发工作负载、Windows SDK、CMake 和 PowerShell 7。在仓库根目录运行以下命令。
 

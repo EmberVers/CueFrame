@@ -44,30 +44,30 @@ void publishSelection(const string& id, const fs::path& file) {
               json{{"state", "selected"}, {"name", utf8(file.filename().native())}, {"expires", unixSeconds() + 25}}
                   .dump());
 }
-static PROCESS_INFORMATION launchStudio(const wstring& flags) {
-    auto cmd = L"\"" + executable().wstring() + L"\"" + flags;
+static PROCESS_INFORMATION launchStudio(const wstring& flags, const fs::path& binary = executable()) {
+    auto cmd = L"\"" + binary.wstring() + L"\"" + flags;
     STARTUPINFOW si{sizeof(si)};
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(executable().c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NEW_PROCESS_GROUP, nullptr,
-                        root().c_str(), &si, &pi))
+    if (!CreateProcessW(binary.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NEW_PROCESS_GROUP, nullptr,
+                        binary.parent_path().parent_path().c_str(), &si, &pi))
         throw std::runtime_error("无法启动本机 CueFrame 窗口");
     CloseHandle(pi.hThread);
     return pi;
 }
 // Creating a process does not prove a launcher is visible. The child may
 // exit immediately after handing off to a hidden instance.
-json openLauncher(bool asBubble) {
+json openLauncher(bool asBubble, const fs::path& installed) {
     auto state = InstanceGate::windowStatus();
     if (state.value("state", "") == "capture" && !state.value("visible", false)) {
         const bool raised = InstanceGate::recoverLegacyTools();
         return {{"state", "capture"}, {"window", state}, {"toolbarRaised", raised}};
     }
-    auto pi = launchStudio(asBubble ? L" --bubble" : L"");
+    auto pi = launchStudio(asBubble ? L" --bubble" : L"", installed.empty() ? executable() : installed);
     struct Release {
         HANDLE process;
         ~Release() { CloseHandle(process); }
     } hold{pi.hProcess};
-    const auto until = GetTickCount64() + 5000;
+    const auto until = GetTickCount64() + (installed.empty() ? 5000 : 15000);
     bool finished = false;
     do {
         if (!finished)
@@ -76,6 +76,8 @@ json openLauncher(bool asBubble) {
             Sleep(45);
         state = InstanceGate::windowStatus();
         const auto mode = state.value("state", "");
+        if (!installed.empty() && state.value("version", "") != CUEFRAME_VERSION)
+            continue;
         if (mode == "closed" || mode == "launching" || mode == "selecting")
             continue;
         if (mode == "recording" || mode == "paused" || mode == "saving" || mode == "reviewing" || mode == "capture") {
@@ -120,7 +122,8 @@ static json tools() {
     auto list = json::array(
         {json{{"name", "cueframe_panel"},
               {"title", "CueFrame"},
-              {"description", "Show CueFrame. Captures copy PNG images or MP4 files. The user chooses "
+              {"description", "Show the embedded panel in MCP Apps hosts. For other clients use cueframe_open. "
+                              "Captures copy PNG images or MP4 files. The user chooses "
                               "whether to share from history."},
               {"inputSchema", schema},
               {"annotations", read},

@@ -5,6 +5,7 @@
 #include "storage.h"
 #include "version.h"
 #include "update.h"
+#include "desktop_install.h"
 #include <charconv>
 #include <wincrypt.h>
 namespace cf {
@@ -363,13 +364,17 @@ json dispatchCLI(const vector<string>& a) {
     if (a.empty() || a[0] == "help" || a[0] == "--help")
         return {{"version", CUEFRAME_VERSION},
                 {"commands",
-                 {"status", "open [window|bubble]", "update check", "hotkeys list", "hotkeys set ACTION Ctrl+Alt+J",
+                 {"install", "mcp-config", "status", "open [window|bubble]", "update check", "hotkeys list", "hotkeys set ACTION Ctrl+Alt+J",
                   "hotkeys clear ACTION", "settings get", "settings set KEY VALUE",
                   "history list [--limit N] [--offset N]", "history pin NAME", "history unpin NAME",
                   "history delete NAME [--include-pinned] [--apply TOKEN]",
                   "history clean [--expired | --include-pinned] [--apply TOKEN]"}},
                 {"actions", actions},
                 {"preferences", preferences}};
+    if (a == vector<string>{"install"})
+        return installDesktop();
+    if (a == vector<string>{"mcp-config"})
+        return mcpConfig(executable());
     if (a == vector<string>{"open"} || a == vector<string>{"open", "window"} || a == vector<string>{"open", "bubble"})
         return openLauncher(a.back() == "bubble");
     if (a == vector<string>{"update", "check"})

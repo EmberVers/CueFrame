@@ -54,7 +54,7 @@ assert result.returncode == 0 and 'error' not in report,report
 if not online or report.get('download') == version:
     assert report['validated']
 if not online:
-    assert report['development']
+    assert report['development'] and report['desktopInstall']
     def relay(mode, body=b''):
         proc = subprocess.run([str(checks),'--relay-'+mode], input=body, capture_output=True,
                               timeout=15, creationflags=subprocess.CREATE_NO_WINDOW)

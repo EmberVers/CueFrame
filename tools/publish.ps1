@@ -47,11 +47,11 @@ if (!$note) { $note = "查看[本次代码变化](https://github.com/$repo/compa
 $body = @(
   $note, '',
   '## Windows x64',
-  ("下载 [$zip](https://github.com/$repo/releases/download/$tag/$zip)，解压后运行 " + '`plugin\bin\CueFrame.exe`。'),
+  ("下载 [$zip](https://github.com/$repo/releases/download/$tag/$zip)，完整解压后双击 " + '`Install.cmd`。支持标准 MCP 和 CLI，无需 Codex。'),
   '',
   '从 0.5.0 起，有新版本时点击气泡左侧的下载箭头即可更新。也可以在「设置 → 更新」中手动检查。',
   '',
-  '0.4.x 及更早版本需手动升级一次。完成录制后从托盘退出，解压到原目录。装过 Codex 插件的用户在同一目录再运行一次 Install.cmd，并重开需要新版插件的 Codex 会话。',
+  '0.4.x 及更早版本需手动升级一次。完成录制后从托盘退出，再使用新版安装入口。Codex 专用面板可按仓库说明另行接入。',
   '',
   '应用尚未做 Windows 代码签名。SHA256SUMS.txt 可用于核对下载内容。'
 )

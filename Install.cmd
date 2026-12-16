@@ -1,11 +1,13 @@
 @echo off
 setlocal
-cd /d "%~dp0"
-where codex.exe >nul 2>&1
-if errorlevel 1 (
-  echo Codex CLI was not found. Open plugin\bin\CueFrame.exe to run the recorder.
-  pause
+if not exist "%~dp0plugin\bin\CueFrame.exe" goto source
+"%~dp0plugin\bin\CueFrame.exe" --cli install
+exit /b %errorlevel%
+
+:source
+if not exist "%~dp0tools\bootstrap.ps1" (
+  echo Incomplete CueFrame archive. Extract the full Windows x64 release ZIP.
   exit /b 1
 )
-powershell.exe -NoProfile -NonInteractive -File "%~dp0tools\install.ps1"
-if errorlevel 1 pause
+powershell.exe -NoProfile -NonInteractive -File "%~dp0tools\bootstrap.ps1"
+exit /b %errorlevel%
