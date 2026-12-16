@@ -57,6 +57,13 @@ void SelectionShade::showBehind(HWND canvas, RECT bounds) {
 static void place(HWND wnd, RECT r, bool show = true) {
     SetWindowPos(wnd, HWND_TOPMOST, r.left, r.top, width(r), height(r), SWP_NOACTIVATE | (show ? SWP_SHOWWINDOW : 0));
 }
+// Moving a window can synchronously request pixels at the new position.
+// Prepare the backing image first and never let Windows copy the old client bits.
+static void positionCanvas(HWND wnd, RECT r) {
+    if (!SetWindowPos(wnd, nullptr, r.left, r.top, width(r), height(r),
+                      SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS))
+        throw std::runtime_error("无法更新选区位置");
+}
 static POINT mouseScreen() {
     POINT p{};
     GetCursorPos(&p);
@@ -290,20 +297,25 @@ void Overlay::choose(POINT pos) {
     GetMonitorInfoW(MonitorFromPoint(pos, MONITOR_DEFAULTTONEAREST), &i);
     choice = intersect(world, i.rcMonitor);
 }
-static void tint(HDC dest, int x, int y, int w, int h, Surface& mask, BYTE opacity) {
-    BLENDFUNCTION alpha{AC_SRC_OVER, 0, opacity, 0};
-    AlphaBlend(dest, x, y, w, h, mask.dc, 0, 0, 1, 1, alpha);
+void Overlay::drawBackdrop(RECT area, RECT dirty, RECT keep) {
+    selection.resize(sheet.w, sheet.h);
+    if (!shadePixel.dc) {
+        shadePixel.resize(1, 1);
+        shadePixel.pixels[0] = SelectionShade::color;
+    }
+    const int saved = SaveDC(selection.dc);
+    if (!IsRectEmpty(&keep))
+        ExcludeClipRect(selection.dc, keep.left, keep.top, keep.right, keep.bottom);
+    BitBlt(selection.dc, dirty.left, dirty.top, width(dirty), height(dirty), sheet.dc, dirty.left, dirty.top, SRCCOPY);
+    ExcludeClipRect(selection.dc, area.left, area.top, area.right, area.bottom);
+    BLENDFUNCTION alpha{AC_SRC_OVER, 0, SelectionShade::opacity, 0};
+    AlphaBlend(selection.dc, dirty.left, dirty.top, width(dirty), height(dirty), shadePixel.dc, 0, 0, 1, 1, alpha);
+    RestoreDC(selection.dc, saved);
 }
 void Overlay::drawSelection() {
     auto r = local(choice, world);
     int x = clamp(int(mouse.x - world.left), 0, sheet.w - 1), y = clamp(int(mouse.y - world.top), 0, sheet.h - 1);
-    selection.copy(sheet);
-    Surface mask(1, 1);
-    mask.pixels[0] = SelectionShade::color;
-    int mark = SaveDC(selection.dc);
-    ExcludeClipRect(selection.dc, r.left, r.top, r.right, r.bottom);
-    tint(selection.dc, 0, 0, sheet.w, sheet.h, mask, SelectionShade::opacity);
-    RestoreDC(selection.dc, mark);
+    drawBackdrop(r, local(world, world));
     RECT monitor;
     MONITORINFO mi{sizeof(mi)};
     GetMonitorInfoW(MonitorFromPoint(mouse, MONITOR_DEFAULTTONEAREST), &mi);
@@ -387,6 +399,7 @@ void Overlay::confirm() {
 void Overlay::park() {
     if (!ready() || parkedSelection)
         return;
+    finishDrag();
     commitTap();
     completingTap = false;
     parkedSelection = true;
@@ -452,23 +465,29 @@ void Overlay::selectAgain() {
     SetFocus(rootWnd);
 }
 void Overlay::adjust(RECT r) {
-    if (EqualRect(&choice, &r) || r.left < world.left || r.right > world.right || r.top < world.top || r.bottom > world.bottom ||
-        width(r) < 8 || height(r) < 8)
+    if ((!adjusting && EqualRect(&choice, &r)) || r.left < world.left || r.right > world.right ||
+        r.top < world.top || r.bottom > world.bottom || width(r) < 8 || height(r) < 8)
         return;
+    adjusting = barPending = false;
+    selection.release();
     scene.ink.transform([&](POINT& p) {
-        p.x += choice.left - r.left;
-        p.y += choice.top - r.top;
+        p.x += scene.area.left - r.left;
+        p.y += scene.area.top - r.top;
     });
     scene.area = choice = r;
     target = nullptr;
     follow = false;
     scene.window = nullptr;
     scene.still->crop(sheet, local(choice, world));
-    place(rootWnd, choice);
-    paintBoard();
+    paintBoard(true);
     layout();
 }
-void Overlay::dragArea(POINT screen) {
+void Overlay::finishDrag() {
+    edge = 0;
+    if (adjusting)
+        adjust(choice);
+}
+void Overlay::dragArea(POINT screen, bool final) {
     if (!ready())
         return;
     RECT r = was;
@@ -487,7 +506,56 @@ void Overlay::dragArea(POINT screen) {
         if (edge & 8)
             r.bottom = clamp(was.bottom + dy, was.top + 8, world.bottom);
     }
-    adjust(r);
+    if (final) {
+        edge = 0;
+        adjust(r);
+    } else if (!EqualRect(&choice, &r)) {
+        auto previous = std::exchange(choice, r);
+        previewArea(previous);
+    }
+}
+// During a drag the HWND and its backing DIB stay in desktop coordinates.
+// Only the border and tint move. Keep the crop and ink history intact until release.
+void Overlay::previewArea(RECT previous) {
+    const bool first = !adjusting;
+    const auto r = local(choice, world);
+    RECT dirty = local(world, world), keep{};
+    if (!first) {
+        auto old = local(previous, world);
+        UnionRect(&dirty, &old, &r);
+        if (scene.ink.strokes.empty()) {
+            keep = intersect(r, old);
+            InflateRect(&keep, -u(9), -u(9));
+        }
+    }
+    drawBackdrop(r, dirty, keep);
+    {
+        gd::Graphics g(selection.dc);
+        g.TranslateTransform(float(r.left), float(r.top));
+        g.SetClip(gd::Rect(0, 0, width(r), height(r)));
+        auto state = g.Save();
+        g.TranslateTransform(float(scene.area.left - choice.left), float(scene.area.top - choice.top));
+        scene.ink.paint(g, now(), false, true);
+        g.Restore(state);
+        drawHandles(g);
+    }
+    if (first) {
+        adjusting = true;
+        positionCanvas(rootWnd, world);
+    }
+    // Add only the changed bands. Never validate the center here, since it
+    // may also have been exposed by the toolbar moving away.
+    if (IsRectEmpty(&keep))
+        InvalidateRect(rootWnd, &dirty, FALSE);
+    else {
+        for (RECT band : {RECT{dirty.left, dirty.top, dirty.right, keep.top},
+                          RECT{dirty.left, keep.bottom, dirty.right, dirty.bottom},
+                          RECT{dirty.left, keep.top, keep.left, keep.bottom},
+                          RECT{keep.right, keep.top, dirty.right, keep.bottom}})
+            InvalidateRect(rootWnd, &band, FALSE);
+    }
+    UpdateWindow(rootWnd);
+    barPending = true;
 }
 int Overlay::handleAt(POINT p) {
     if (view != View::ready)
@@ -534,8 +602,8 @@ ToolbarModel Overlay::model() const {
     model.observer = subject != nullptr;
     model.video = wantVideo;
     model.shotKey = shotKey;
-    model.target = target != nullptr;
-    model.follow = follow;
+    model.target = !adjusting && target != nullptr;
+    model.follow = !adjusting && follow;
     model.includeBar = includeToolbar;
     model.frozenStart = frozenStart;
     model.paused = scene.paused;
@@ -676,7 +744,18 @@ void Overlay::notify(string text) {
     paintBar();
 }
 
-void Overlay::paintBoard() {
+void Overlay::drawHandles(gd::Graphics& g) const {
+    const int w = width(choice), h = height(choice);
+    g.SetSmoothingMode(gd::SmoothingModeAntiAlias);
+    gd::Pen border(gd::Color(gate::signal), 2.5f * toolbar.scale);
+    g.DrawRectangle(&border, 0, 0, w - 1, h - 1);
+    gd::SolidBrush handle{gd::Color(gate::signal)};
+    for (int x : {0, w / 2, w - 1})
+        for (int y : {0, h / 2, h - 1})
+            if (x != w / 2 || y != h / 2)
+                g.FillRectangle(&handle, x - u(5), y - u(5), u(10), u(10));
+}
+void Overlay::paintBoard(bool position) {
     if (view == View::selection || !rootWnd)
         return;
     Ink ink;
@@ -702,18 +781,12 @@ void Overlay::paintBoard() {
         gd::Bitmap bmp(w, h, w * 4, PixelFormat32bppPARGB, reinterpret_cast<BYTE*>(layer.pixels));
         gd::Graphics g(&bmp);
         ink.paint(g, pausedAt ? pausedAt : now(), false, true);
-        gd::Color color(view == View::ready ? gate::signal
-                        : scene.paused      ? gate::accent
-                        : solid             ? gate::signalHover
-                                            : translucent(gate::signal, 175));
-        gd::Pen border(color, view == View::ready ? 2.5f * toolbar.scale : 2.f * toolbar.scale);
-        g.DrawRectangle(&border, 0, 0, w - 1, h - 1);
-        if (view == View::ready) {
-            gd::SolidBrush handle(color);
-            for (int x : {0, w / 2, w - 1})
-                for (int y : {0, h / 2, h - 1})
-                    if (x != w / 2 || y != h / 2)
-                        g.FillRectangle(&handle, x - u(5), y - u(5), u(10), u(10));
+        if (ready())
+            drawHandles(g);
+        else {
+            gd::Color color(scene.paused ? gate::accent : solid ? gate::signalHover : translucent(gate::signal, 175));
+            gd::Pen border(color, 2.f * toolbar.scale);
+            g.DrawRectangle(&border, 0, 0, w - 1, h - 1);
         }
     }
     if (ink.active == Tool::lens && base && ink.mouse.x >= 0 && ink.mouse.y >= 0 && ink.mouse.x < w &&
@@ -728,7 +801,9 @@ void Overlay::paintBoard() {
                     layer.pixels[y * w + x] |= 0xff000000;
     }
     if (view == View::ready) {
-        RedrawWindow(rootWnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+        if (position)
+            positionCanvas(rootWnd, choice);
+        RedrawWindow(rootWnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
         return;
     }
     POINT originPx{choice.left, choice.top}, zero{};
@@ -826,6 +901,8 @@ void Overlay::resumeDrag() {
     dragTap();
 }
 void Overlay::action(Cmd c, int sample) {
+    if (adjusting)
+        finishDrag();
     commitTap();
     if (view == View::saving || view == View::selection || closing)
         return;
@@ -1016,6 +1093,11 @@ void Overlay::track() {
     ++ticks;
     if (closing || parkedSelection)
         return;
+    if (adjusting) {
+        if (std::exchange(barPending, false))
+            layout();
+        return;
+    }
     if (!completingTap && tap && tap->due && now() >= tap->due)
         commitTap();
     if (view == View::selection) {
@@ -1276,7 +1358,7 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_PAINT: {
         PAINTSTRUCT ps{};
         HDC dc = BeginPaint(h, &ps);
-        auto& s = panelWindow ? toolbar.popup : tools ? toolbar.strip : view == View::ready ? layer : selection;
+        auto& s = panelWindow ? toolbar.popup : tools ? toolbar.strip : ready() && !adjusting ? layer : selection;
         if (s.dc)
             BitBlt(dc, 0, 0, s.w, s.h, s.dc, 0, 0, SRCCOPY);
         EndPaint(h, &ps);
@@ -1302,11 +1384,15 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_KEYDOWN:
         if (subject && !selecting())
             return 0;
+        if (adjusting && wp >= VK_LEFT && wp <= VK_DOWN)
+            finishDrag();
         commitTap();
         if (wp != VK_ESCAPE || !(lp & (1LL << 30)))
             handleKey(int(wp));
         return 0;
     case WM_RBUTTONUP:
+        if (adjusting)
+            finishDrag();
         commitTap();
         if (view == View::saving || dismissProperty() || tools)
             return 0;
@@ -1320,7 +1406,7 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CAPTURECHANGED:
         if (!tools && ready()) {
             completingTap = false;
-            edge = 0;
+            finishDrag();
             if (tap && !tap->due)
                 tap.reset();
         }
@@ -1482,8 +1568,7 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (edge) {
                 // A fast or remote drag can arrive with no intermediate mouse move.
                 auto at = eventScreen();
-                dragArea(at);
-                edge = 0;
+                dragArea(at, true);
                 release();
                 ScreenToClient(rootWnd, &at);
                 SetCursor(canvasCursor(at));
@@ -1504,6 +1589,10 @@ LRESULT Overlay::handle(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (view == View::selection) {
+            // Right-click can return to the picker while a previous drag is
+            // still held. Its release is not a fresh click to snap a window.
+            if (!drag)
+                return 0;
             POINT q = eventScreen();
             if (abs(q.x - origin.x) < u(4) && abs(q.y - origin.y) < u(4))
                 drag = false;

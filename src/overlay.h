@@ -69,7 +69,7 @@ class Overlay {
     void raiseObserver();
     std::array<HWND, 3> surfaces() const { return {rootWnd, bar, tip.handle()}; }
     ToolHint tip;
-    Surface sheet, selection, layer;
+    Surface sheet, selection, layer, shadePixel;
     Toolbar toolbar;
     Surface preview;
     SelectionShade shade;
@@ -98,7 +98,12 @@ class Overlay {
     std::array<HCURSOR, 2> hands{};
     HCURSOR gripCursor(bool closed);
     HCURSOR canvasCursor(POINT p);
-    void dragArea(POINT screen);
+    void dragArea(POINT screen, bool final = false);
+    void previewArea(RECT previous);
+    void drawBackdrop(RECT area, RECT dirty, RECT keep = {});
+    void finishDrag();
+    void drawHandles(Gdiplus::Graphics& g) const;
+    bool adjusting = false, barPending = false;
     int edge = 0, ticks = 0;
     std::array<bool, 4> keys{};
     Bindings bindings = getBindings();
@@ -121,7 +126,7 @@ class Overlay {
     void editBrush(int x);
     RECT noticeBounds() const;
     void paintBar();
-    void paintBoard();
+    void paintBoard(bool position = false);
     void changeTool(Tool t);
     void updateInput();
     void cursorPos(POINT local);

@@ -4,7 +4,41 @@
 #include "instance.h"
 #include "fixtures.h"
 #include "timeline.h"
+#include <commctrl.h>
 namespace cf {
+// Ask Windows to repaint at the instant a new rectangle becomes observable,
+// before the mouse handler returns. Reading only the final crop misses this race.
+struct DragProbe {
+    RECT area{};
+    int frames = 0, stale = 0, moves = 0;
+    static DWORD pixel(int x, int y) {
+        return RGB(x & 255, y & 255, (x % 17 == 0 || y % 19 == 0) ? 255 : 42);
+    }
+    void sample(HWND wnd, bool force = true) {
+        if (force)
+            RedrawWindow(wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
+        auto dc = GetDC(wnd);
+        bool bad = false;
+        for (int y = area.top + 24; y < area.bottom - 22; y += 31)
+            for (int x = area.left + 24; x < area.right - 22; x += 37) {
+                POINT p{x, y};
+                ScreenToClient(wnd, &p);
+                bad |= GetPixel(dc, p.x, p.y) != pixel(x, y);
+            }
+        ReleaseDC(wnd, dc);
+        ++frames;
+        stale += bad;
+    }
+    static LRESULT CALLBACK watch(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR ref) {
+        auto result = DefSubclassProc(w, msg, wp, lp);
+        if (msg == WM_WINDOWPOSCHANGED) {
+            auto& probe = *reinterpret_cast<DragProbe*>(ref);
+            ++probe.moves;
+            probe.sample(w);
+        }
+        return result;
+    }
+};
 // No user desktop. This test creates an isolated Win32 desktop before any COM
 // or UI objects. No mouse/keyboard injection and no real audio endpoints.
 struct Harness {
@@ -838,6 +872,105 @@ struct Harness {
             discard(image.path);
         }
         doc["doubleClick"] = "fixed area, full ink history, click jitter, edge, snapped window, second release";
+        {
+            auto picker = owner.makeOverlay();
+            auto& sheet = picker->sheet;
+            auto bounds = desktop();
+            sheet.resize(width(bounds), height(bounds));
+            for (int y = 0; y < min<LONG>(700, bounds.bottom); ++y)
+                for (int x = 0; x < min<LONG>(950, bounds.right); ++x) {
+                    auto rgb = DragProbe::pixel(x, y);
+                    sheet.pixels[(y - bounds.top) * sheet.w + x - bounds.left] =
+                        0xff000000 | RGB(GetBValue(rgb), GetGValue(rgb), GetRValue(rgb));
+                }
+            Result exported;
+            picker->begin(false, c, [&](Result value) { exported = std::move(value); });
+            select(*picker, {160, 150}, {559, 379});
+            auto w = picker->rootWnd;
+            DragProbe probe{picker->choice};
+            probe.sample(w);
+            require(!probe.stale, "grid is wrong before adjustment");
+            require(SetWindowSubclass(w, DragProbe::watch, 1, DWORD_PTR(&probe)), "cannot observe selection moves");
+            auto send = [&](UINT kind, POINT at) {
+                require(ScreenToClient(w, &at), "drag position unavailable");
+                SendMessageW(w, kind, kind == WM_LBUTTONUP ? 0 : MK_LBUTTON, MAKELPARAM(at.x, at.y));
+            };
+            for (int mode : {0, 1, 2}) {
+                const auto start = probe.area;
+                POINT down = mode == 0 ? POINT{300, 260} : mode == 1 ? POINT{start.left + 1, start.top + 1}
+                                                                     : POINT{start.right - 1, start.bottom - 1};
+                send(WM_LBUTTONDOWN, down);
+                POINT q{};
+                for (int d : {65, -22, 50, -34, 76, 20, -45, 12}) {
+                    q = {down.x + d, down.y + d / 2};
+                    probe.area = start;
+                    if (!mode)
+                        OffsetRect(&probe.area, d, d / 2);
+                    else if (mode == 1) {
+                        probe.area.left += d;
+                        probe.area.top += d / 2;
+                    } else {
+                        probe.area.right += d;
+                        probe.area.bottom += d / 2;
+                    }
+                    send(WM_MOUSEMOVE, q);
+                    require(EqualRect(&picker->choice, &probe.area), "grid drag did not follow screen coordinates");
+                    require(EqualRect(&picker->scene.area, &start) && picker->scene.still->w == width(start) &&
+                                picker->scene.still->h == height(start), "crop changed before release");
+                    probe.sample(w, false);
+                }
+                send(WM_LBUTTONUP, q);
+                probe.sample(w);
+                require(EqualRect(&picker->scene.area, &probe.area) && !picker->adjusting,
+                        "final crop did not match the preview");
+                visibleReady(*picker);
+            }
+            RemoveWindowSubclass(w, DragProbe::watch, 1);
+            doc["dragGrid"] = {{"frames", probe.frames}, {"stale", probe.stale}, {"windowMoves", probe.moves}};
+            require(!probe.stale, "new selection geometry exposed stale pixels");
+            require(probe.moves <= 6, "the desktop window moved with every drag event");
+            auto colorAt = [&](POINT p) {
+                require(ScreenToClient(w, &p), "invalid grid position");
+                auto dc = GetDC(w);
+                auto rgb = GetPixel(dc, p.x, p.y);
+                ReleaseDC(w, dc);
+                require(rgb != CLR_INVALID, "missing grid pixel");
+                return rgb;
+            };
+            click(*picker, Overlay::Cmd::pen);
+            send(WM_LBUTTONDOWN, {275, 250});
+            send(WM_MOUSEMOVE, {310, 250});
+            send(WM_LBUTTONUP, {365, 250});
+            click(*picker, Overlay::Cmd::point);
+            auto ink = picker->scene.ink.snapshot();
+            const auto marked = colorAt({310, 250});
+            require(marked != DragProbe::pixel(310, 250), "grid was not marked");
+            send(WM_LBUTTONDOWN, {420, 300});
+            send(WM_MOUSEMOVE, {448, 308});
+            send(WM_MOUSEMOVE, {495, 354});
+            picker->track();
+            require(colorAt({310, 250}) == marked && colorAt({220, 190}) != DragProbe::pixel(220, 190) &&
+                        colorAt({622, 300}) == DragProbe::pixel(622, 300), "ink moved or selection tint was stale");
+            send(WM_LBUTTONUP, {495, 354});
+            require(colorAt({310, 250}) == marked, "ink moved on release");
+            RECT crop = probe.area;
+            OffsetRect(&crop, 75 - bounds.left, 54 - bounds.top);
+            Surface raw, expected;
+            raw.crop(sheet, crop);
+            for (auto& stroke : ink.strokes)
+                for (auto& p : stroke.points) {
+                    p.x -= 75;
+                    p.y -= 54;
+                }
+            compose(expected, raw, ink, now(), false);
+            auto reference = dir / L"drag-expected.png";
+            expected.png(reference);
+            click(*picker, Overlay::Cmd::png);
+            require(isDraft(exported.path) && readFile(exported.path) == readFile(reference),
+                    "drag changed the exported grid or annotation");
+            discard(exported.path);
+            doc["dragExport"] = true;
+        }
         // A confirmed screenshot has a frozen image. Only the user's explicit
         // discard choice may release it; then honour the requested bubble mode.
         owner.overlay = owner.makeOverlay();
@@ -852,9 +985,13 @@ struct Harness {
         select(*owner.overlay, {468, 314}, {100, 100});
         visibleReady(*owner.overlay);
         auto canvas = owner.overlay->rootWnd;
+        auto releaseAt = [&](POINT p) {
+            require(ScreenToClient(canvas, &p), "invalid release position");
+            SendMessageW(canvas, WM_LBUTTONUP, 0, MAKELPARAM(p.x, p.y));
+        };
         SendMessageW(canvas, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(368, 214));
         SendMessageW(canvas, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(429, 239));
-        SendMessageW(canvas, WM_LBUTTONUP, 0, MAKELPARAM(429, 239));
+        releaseAt({529, 339});
         auto& readyShot = *owner.overlay;
         auto checkGrip = [&](Overlay& picker) {
             POINT center{width(picker.choice) / 2, height(picker.choice) / 2};
@@ -874,7 +1011,7 @@ struct Harness {
                 "selection did not close the hand on press");
         SendMessageW(canvas, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(70, 80));
         require(readyShot.choice.left == 120 && readyShot.choice.top == 130, "selection did not follow pointer");
-        SendMessageW(canvas, WM_LBUTTONUP, 0, MAKELPARAM(50, 50));
+        releaseAt({170, 180});
         require(readyShot.choice.left == 120 && readyShot.choice.top == 130 && GetCursor() == readyShot.hands[0] &&
                     readyShot.scene.ink.strokes.empty() && !readyShot.edge && GetCapture() != canvas,
                 "moving the ready selection failed");
@@ -889,10 +1026,11 @@ struct Harness {
         // Capture can be taken by another window before the button-up event.
         SendMessageW(canvas, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(50, 50));
         SendMessageW(canvas, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(64, 50));
-        ReleaseCapture();
         auto atLoss = readyShot.choice;
+        ReleaseCapture();
         SendMessageW(canvas, WM_MOUSEMOVE, 0, MAKELPARAM(125, 70));
-        require(EqualRect(&atLoss, &readyShot.choice) && !readyShot.edge, "lost capture left a stuck grab");
+        require(EqualRect(&atLoss, &readyShot.choice) && EqualRect(&atLoss, &readyShot.scene.area) &&
+                    !readyShot.adjusting && !readyShot.edge, "lost capture left a stuck grab");
         visibleReady(*owner.overlay);
         require(owner.overlay->scene.still->w == 430 && owner.overlay->scene.still->h == 240,
                 "screenshot resizing failed");
@@ -980,6 +1118,14 @@ struct Harness {
         click(o, Overlay::Cmd::fps60);
         click(o, Overlay::Cmd::reselect);
         require(o.selecting(), "reselect from video did not return to the picker");
+        select(o, {190, 170}, {440, 295});
+        SendMessageW(o.rootWnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(80, 60));
+        SendMessageW(o.rootWnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(103, 80));
+        require(o.adjusting, "video selection never entered drag preview");
+        SendMessageW(o.rootWnd, WM_RBUTTONUP, MK_LBUTTON, MAKELPARAM(293, 250));
+        SendMessageW(o.rootWnd, WM_LBUTTONUP, 0, MAKELPARAM(293, 250));
+        require(o.selecting() && !o.adjusting && !IsWindowVisible(o.bar) && !o.shade.handle(),
+                "release after a cancelled drag snapped another window");
         select(o, {300, 300}, {307, 307});
         checkGrip(o);
         SendMessageW(o.rootWnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(4, 4));

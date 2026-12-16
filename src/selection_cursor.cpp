@@ -73,7 +73,7 @@ HCURSOR Overlay::canvasCursor(POINT p) {
     if (ready() && scene.ink.active == Tool::pointer &&
         (edge == moveArea || completingTap || (tap && !tap->due)))
         return gripCursor(true);
-    switch (handleAt(p)) {
+    switch (adjusting ? edge : handleAt(p)) {
     case 1:
     case 2:
         return LoadCursorW(nullptr, IDC_SIZEWE);
