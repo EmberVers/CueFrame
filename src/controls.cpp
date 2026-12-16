@@ -321,7 +321,7 @@ json managementTools() {
         "Read local recording settings, hotkeys and app status. No device IDs.", json::object(), json::array(), true);
     result.back()["_meta"] = {{"ui", {{"visibility", json::array({"app", "model"})}}}};
     add("cueframe_check_update", "检查 CueFrame 更新",
-        "Check the latest stable release on EmberVers/CueFrame. Does not install or restart.", json::object(),
+        "Check GitHub stable and opted-in local development builds. Does not install or restart.", json::object(),
         json::array(), true);
     result.back()["annotations"]["openWorldHint"] = true;
     add("cueframe_set_hotkey", "更改 CueFrame 快捷键",

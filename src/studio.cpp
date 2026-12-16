@@ -934,8 +934,8 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_TIMER:
         if (wp == updateTimer) {
-            SetTimer(hwnd, updateTimer, 15 * 60 * 1000, nullptr);
             pollUpdates();
+            SetTimer(hwnd, updateTimer, update.development ? 15000 : 15 * 60 * 1000, nullptr);
         }
         if (wp == updateHintTimer) {
             KillTimer(hwnd, updateHintTimer);

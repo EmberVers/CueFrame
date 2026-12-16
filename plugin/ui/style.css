@@ -144,6 +144,7 @@ body:not(.watching) #restoreVideo{display:none}
 .update-info{display:grid;gap:var(--space);min-width:0;overflow-wrap:anywhere}
 .update-info strong{font:var(--font-title);color:var(--ink-strong)}
 #updateStatus:empty{display:none}
+#localChannel{font:var(--font-caption);color:var(--ink-subtle)}
 #updateStatus.fault{color:var(--danger)}
 #updateAction{flex:none}
 #updateTab .setting{grid-template-columns:1fr auto}

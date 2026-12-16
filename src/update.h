@@ -6,7 +6,15 @@ struct Release {
     string version;
     string hash;
     size_t bytes{};
+    bool operator==(const Release&) const = default;
 };
+struct Development {
+    bool enabled = false;
+    Release candidate;
+    bool preferred(std::string_view stable, std::string_view current) const;
+};
+Development development();
+string localPackage(const Release& expected);
 using Progress = std::function<void(int)>;
 
 uint64_t versionNumber(std::string_view text);

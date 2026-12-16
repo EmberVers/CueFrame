@@ -1,6 +1,7 @@
 #pragma once
 #include "overlay.h"
 #include "clipboard.h"
+#include "update.h"
 #include <WebView2.h>
 #include <wrl/event.h>
 namespace cf {
@@ -58,7 +59,9 @@ class Studio {
         bool loaded = false, automatic = true;
         int width = 0, progress = 0;
         int64_t nextCheck = 0;
-        string phase = "idle", available, error;
+        string phase = "idle", available, stable, error;
+        bool development = false;
+        updates::Release local;
         bool working() const { return phase == "checking" || phase == "fetching"; }
     } update;
     // Declared after the inbox so a worker cannot outlive its delivery queue.
@@ -71,6 +74,7 @@ class Studio {
     void notifyUpdate();
     void saveUpdatePolicy();
     void pollUpdates();
+    bool refreshOffer(bool discover = true);
     void requestUpdate(bool install);
     void receiveUpdate(const json& event);
     void updateError(const string& reason);

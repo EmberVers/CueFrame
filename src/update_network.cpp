@@ -188,12 +188,24 @@ Release latest(std::stop_token stop) {
     }
 }
 json checkLatest() {
-    auto r = latest();
+    const auto dev = development();
+    Release r;
+    try {
+        r = latest();
+    } catch (const std::exception&) {
+        if (!dev.preferred({}, CUEFRAME_VERSION))
+            throw;
+    }
+    const bool local = dev.preferred(r.version, CUEFRAME_VERSION);
+    if (local)
+        r = dev.candidate;
     return {{"current", CUEFRAME_VERSION},
             {"latest", r.version},
             {"size", r.bytes ? json(r.bytes) : json(nullptr)},
             {"available", versionNumber(r.version) > versionNumber(CUEFRAME_VERSION)},
-            {"url", string(releases) + "tag/v" + r.version}};
+            {"source", local ? "local" : "github"},
+            {"development", dev.enabled},
+            {"url", local ? json(nullptr) : json(string(releases) + "tag/v" + r.version)}};
 }
 string package(Release& r, std::stop_token stop, const Progress& progress) {
     if (!versionNumber(r.version) || r.bytes > maxZip)

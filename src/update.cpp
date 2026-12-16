@@ -126,6 +126,48 @@ bool spawn(const fs::path& target, wstring line, bool relay, int& code, HANDLE* 
 }
 } // namespace
 
+bool Development::preferred(std::string_view stable, std::string_view current) const {
+    return enabled && versionNumber(candidate.version) > max(versionNumber(current), versionNumber(stable));
+}
+
+Development development() {
+    Development result;
+    try {
+        const auto channel = home() / L"Development";
+        const auto enabled = channel / L"enabled";
+        if (!plain(data()) || !plain(home()) || !plain(channel) || !plain(enabled) || readFile(enabled, 1) != "1")
+            return {};
+        result.enabled = true;
+        const auto index = channel / L"latest.json";
+        if (!plain(index))
+            return result;
+        auto j = json::parse(readFile(index, 1024), nullptr, false);
+        if (!j.is_object() || j.size() != 3 || !j["version"].is_string() || !j["sha256"].is_string() ||
+            !j["size"].is_number_unsigned())
+            return result;
+        Release r{j["version"].get<string>(), j["sha256"].get<string>(), j["size"].get<size_t>()};
+        if (!versionNumber(r.version) || r.hash.size() != 64 ||
+            r.hash.find_first_not_of("0123456789abcdef") != string::npos || !r.bytes || r.bytes > maxFile)
+            return result;
+        // The manifest never supplies a filesystem path. Read only metadata on the UI timer.
+        const auto zip = channel / (r.hash + ".zip");
+        if (plain(zip) && fs::is_regular_file(zip) && fs::file_size(zip) == r.bytes)
+            result.candidate = std::move(r);
+    } catch (const std::exception&) {
+        // A partial publish or inaccessible local folder must not break the public channel.
+    }
+    return result;
+}
+
+string localPackage(const Release& expected) {
+    if (expected.version.empty() || development().candidate != expected)
+        throw std::runtime_error("开发包已变更，请重新检查更新");
+    auto bytes = readFile(home() / L"Development" / (expected.hash + ".zip"), maxFile);
+    if (bytes.size() != expected.bytes || sha256(bytes) != expected.hash)
+        throw std::runtime_error("开发包校验失败，已保留当前版本");
+    return bytes;
+}
+
 string sha256(std::string_view bytes) {
     BYTE hash[32]{};
     if (bytes.size() > MAXDWORD ||

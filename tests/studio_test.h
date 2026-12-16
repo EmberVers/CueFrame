@@ -288,6 +288,8 @@ struct StudioProbe {
     }
     static void test(const fs::path& dir, json& doc) {
         setTestRoot(dir / L"web-sandbox");
+        const auto dev = data() / L"Updates/Development";
+        fs::remove(dev / "enabled");
         // Keep storage tests' deliberately empty bindings out of the UI fixture.
         fs::remove(data() / L"shortcuts.json");
         Studio s;
@@ -395,6 +397,56 @@ struct StudioProbe {
         spin([&] { return s.update.width == 133; }, "withdrawn offer remained visible");
         require(s.update.available.empty() && script(s, L"document.querySelectorAll('#bubble button').length") == 3,
                 "withdrawn offer or downgrade left an update prompt");
+        // The public check is not due. Exercise discovery and switching via the actual bubble.
+        const auto localDigest = updates::sha256("fixture");
+        writeFile(dev / (localDigest + ".zip"), "fixture");
+        writeFile(dev / "latest.json", json{{"version", "9.90.2"}, {"sha256", localDigest}, {"size", 7}}.dump());
+        writeFile(dev / "enabled", "1");
+        s.update.automatic = false;
+        s.pollUpdates();
+        require(s.update.available.empty(), "local check ignored automatic preference");
+        s.update.automatic = true;
+        s.pollUpdates();
+        spin([&] { return s.update.width > 133; }, "local offer waited for the public daily check");
+        require(s.update.local.version == "9.90.2" && !s.updateWorker.joinable() &&
+                    script(s, LR"(document.querySelectorAll('#bubbleUpdate').length===1 &&
+                         document.querySelector('#bubbleUpdate').getAttribute('aria-label').includes('本地开发版 9.90.2'))") == true,
+                "missing or duplicate local update button");
+        clickButton(s, L"#bubbleUpdate");
+        spin([&] { return s.update.phase == "failed"; }, "live panel did not guard local update");
+        require(!s.updateWorker.joinable() && !s.closing, "attempted local install over the active panel");
+        s.bubbleTip.hide();
+        s.update.phase = "checking";
+        s.receiveUpdate({{"error", "offline"}});
+        require(s.update.phase == "available" && s.update.error.empty() &&
+                    readJson(data() / "updates.json").value("available", "") == "",
+                "offline local offer lost or persisted as a public update");
+        s.update.phase = "checking";
+        s.receiveUpdate({{"latest", "9.90.2"}});
+        require(s.update.local.version.empty() && s.update.available == "9.90.2", "stable did not win a tie");
+        s.update.phase = "checking";
+        s.receiveUpdate({{"latest", "0.1.0"}});
+        fs::remove(dev / "enabled");
+        clickButton(s, L"#bubbleUpdate");
+        spin([&] { return s.update.width == 133; }, "withdrawn local update persisted on click");
+        require(!s.updateWorker.joinable() && s.update.available.empty(), "withdrawn local build was installed");
+        // The worker must take bytes from disk even offline. A corrupt local package
+        // fails before starting a child, leaving the original window usable.
+        auto activeTicket = std::exchange(s.ticket, {});
+        writeFile(dev / "enabled", "1");
+        s.pollUpdates();
+        spin([&] { return s.update.width > 133; }, "local channel did not reappear");
+        writeFile(dev / (localDigest + ".zip"), "changed");
+        clickButton(s, L"#bubbleUpdate");
+        spin([&] { return s.update.phase == "failed"; }, "tampered ZIP did not fail locally");
+        require(s.update.error.find("开发包校验失败") != string::npos && !s.updateProcess && !s.closing,
+                "local update read the wrong source or launched a damaged package");
+        s.ticket = std::move(activeTicket);
+        fs::remove(dev / "enabled");
+        s.bubbleTip.hide();
+        s.pollUpdates();
+        spin([&] { return s.update.width == 133; }, "disabled development channel left a stale offer");
+        doc["localUpdate"] = true;
         s.update = original;
         s.saveUpdatePolicy();
         s.notifyUpdate();

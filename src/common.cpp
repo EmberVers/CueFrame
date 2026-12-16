@@ -102,8 +102,8 @@ string readFile(const fs::path& path, size_t limit) {
 }
 void writeFile(const fs::path& path, std::string_view s) {
     fs::create_directories(path.parent_path());
-    fs::path tmp = path;
-    tmp += L"." + wide(token()) + L".tmp";
+    // Keep temporary names short even for content-addressed update archives.
+    const auto tmp = path.parent_path() / (wide(token()) + L".tmp");
     std::ofstream f(tmp, std::ios::binary);
     f.write(s.data(), s.size());
     f.close();

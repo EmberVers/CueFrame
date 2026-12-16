@@ -47,8 +47,15 @@ if ($current -cne $Version) {
 & node --check plugin/ui/app.js
 & node --check plugin/ui/view.js
 & "$PSScriptRoot/package.ps1"
-& python -X utf8 tests/updates.py
 $zip = "CueFrame-$Version-win-x64.zip"
 $hash = (Get-FileHash -LiteralPath "dist/$zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+& python -X utf8 tests/updates.py
+if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath "dist/$zip").Hash -ne $hash) {
+  throw 'The package failed validation or changed during verification.'
+}
 [IO.File]::WriteAllText((Join-Path $PWD 'dist/SHA256SUMS.txt'), "$hash  $zip"+[char]10)
 Write-Output "Verified $zip ($hash)"
+if (!$Auto -and !$env:CI -and !$env:GITHUB_ACTIONS -and $env:LOCALAPPDATA -and
+    (Test-Path -LiteralPath "$env:LOCALAPPDATA/CueFrame/Updates/Development/enabled" -PathType Leaf)) {
+  & "$PSScriptRoot/local-channel.ps1" -Action Publish
+}

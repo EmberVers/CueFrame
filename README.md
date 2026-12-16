@@ -43,6 +43,19 @@
 - 优先读取正式版的 `SHA256SUMS.txt`，入口不可用时再查询 GitHub API。下载后核对 SHA-256、包内文件、程序及插件版本。新版放在 `%LOCALAPPDATA%\CueFrame\Updates`，首次加载界面成功后切换默认版本。保留原来的便携目录或 Codex 安装入口，重开时会转入新版。若需要完全离线搬迁，请下载最新版 ZIP。
 - 录制、框选、试听、待处理草稿或面板回执会阻止重启。在下载中开始采集时，完成操作后再点一次更新。已打开的 Codex 连接保持运行，新连接使用更新后的程序。Codex 插件清单仍显示注册来源的版本，实际窗口版本可用 `--cli status` 查看。
 
+#### 本地开发渠道（可选）
+
+0.5.5 起，开发者可以在自己的 Windows 账户启用本地渠道。其他用户默认只检查 GitHub 正式版。启用后，「设置 → 更新」会标明「本地开发已开启」。有更高版本时，气泡仍只显示一个下载箭头，悬停可见来源和版本。两个渠道取较高版本，同版本优先正式版。已安装的版本不会被同版本覆盖。
+
+在开发仓库运行以下命令。第一条只需执行一次，第二条在每次准备新版本时执行。普通编译、Git 推送和 CI 都不会发布本机候选包。
+
+```powershell
+pwsh -File tools/local-channel.ps1 -Action Enable
+pwsh -File tools/prepare-release.ps1
+```
+
+打包和更新测试成功后，脚本将 ZIP 和校验信息写入当前账户的 `%LOCALAPPDATA%\CueFrame\Updates\Development`。开启自动检查时，空闲应用约每 15 秒检查本地候选包，GitHub 仍按原频率检查。刚启用时可在设置中点「检查更新」。点击更新才会校验、安装和重启。用 `pwsh -File tools/local-channel.ps1 -Action Disable` 关闭本地渠道，已安装版本不变。
+
 ### 接入 Codex（可选）
 
 安装好 Codex CLI 后，在解压目录双击 `Install.cmd`，注册本地插件和开始菜单入口。若安装脚本受限，可在解压目录执行以下命令，只注册插件。

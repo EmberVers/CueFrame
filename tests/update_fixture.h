@@ -5,6 +5,51 @@
 
 namespace cf {
 void setTestRoot(const fs::path&);
+inline void checkDevelopment(const updates::Release& r, const string& zip) {
+    using namespace updates;
+    const auto channel = data() / L"Updates/Development";
+    const auto index = channel / "latest.json";
+    const auto flag = channel / "enabled";
+    const auto archive = channel / (r.hash + ".zip");
+    const json offer{{"version", r.version}, {"sha256", r.hash}, {"size", zip.size()}};
+    auto accepted = [&] {
+        try {
+            return !localPackage(r).empty();
+        } catch (const std::exception&) {
+            return false;
+        }
+    };
+    writeFile(archive, zip);
+    writeFile(index, offer.dump());
+    require(!development().enabled && !accepted(), "unconfigured machine offered a local build");
+    writeFile(flag, "1");
+    const auto dev = development();
+    require(dev.enabled && dev.candidate == r && localPackage(r) == zip, "published local ZIP not readable");
+    const auto staged = stage(dev.candidate, localPackage(dev.candidate), "0.1.0");
+    require(fs::is_regular_file(staged) && installed("0.1.0").empty(), "local staging replaced the running copy");
+    require(dev.preferred("0.1.1", "0.1.0") && !dev.preferred({}, r.version) &&
+                !dev.preferred(r.version, "0.1.0") && !dev.preferred("65535.0.0", "0.1.0"),
+            "wrong channel priority, equal version or downgrade");
+    for (auto field : {"path", "url", "sha256", "version", "size"}) {
+        auto bad = offer;
+        bad[field] = "../other";
+        writeFile(index, bad.dump());
+        require(development().candidate.version.empty() && !accepted(), "trusted malformed local offer");
+    }
+    auto changed = offer;
+    changed["sha256"] = sha256("replacement");
+    writeFile(channel / (changed["sha256"].get<string>() + ".zip"), zip);
+    writeFile(index, changed.dump());
+    require(!accepted(), "accepted same-version replacement after click");
+    writeFile(index, offer.dump());
+    auto broken = zip;
+    broken[0] ^= 1;
+    writeFile(archive, broken);
+    require(!accepted(), "accepted tampered local bytes");
+    writeFile(archive, zip);
+    fs::remove(flag);
+    require(!accepted(), "installed a withdrawn build");
+}
 // Only synthetic fixtures and the public release can enter this test store.
 // The public download is only inspected. The relay test checks a local build hash.
 inline int checkUpdatePackage(const fs::path& dir, bool online) {
@@ -67,6 +112,8 @@ inline int checkUpdatePackage(const fs::path& dir, bool online) {
             require(rejects([&] { parseRelease(duplicate); }), "ambiguous assets");
             zip = readFile(box / "good.zip", 16 * 1024 * 1024);
             require(r.version == CUEFRAME_VERSION && !zip.empty(), "incorrect local fixture version");
+            checkDevelopment(r, zip);
+            doc["development"] = true;
         }
         if (r.version == CUEFRAME_VERSION) {
             constexpr auto old = "0.1.0";

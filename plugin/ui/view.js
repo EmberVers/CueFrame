@@ -86,10 +86,10 @@ const CueView = (() => {
     const items=[$('drag'),video,shot,null,expand];
     const toolbar=Gate.ToolBar({label:'CueFrame 气泡',floating:true,items});
     $('bubble').append(toolbar);
-    updateBubble=({available,phase,progress,error})=>{
+    updateBubble=({available,phase,progress,error,local})=>{
       const fetching=phase==='fetching',working=fetching||phase==='checking';
-      const label=fetching?'正在更新 '+progress+'%':phase==='checking'?'正在检查':
-        error?'重试更新 · '+error:'更新到 '+available+' 并重启';
+      const label=fetching?(local?'正在校验开发包':'正在更新 '+progress+'%'):phase==='checking'?'正在检查':
+        error?'重试更新 · '+error:'更新到'+(local?'本地开发版 ':' ')+available+' 并重启';
       update.setAttribute('aria-label',label);
       update.disabled=working;
       update.style.setProperty('--downloaded',(fetching?progress:0)+'%');

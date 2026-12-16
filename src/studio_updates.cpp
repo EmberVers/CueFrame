@@ -20,10 +20,11 @@ void Studio::initUpdates() {
                 update.nextCheck = min<int64_t>(saved.value("next", int64_t{}), unixSeconds() + day);
                 auto offer = saved.value("available", "");
                 if (updates::versionNumber(offer) > updates::versionNumber(CUEFRAME_VERSION)) {
-                    update.available = offer;
+                    update.stable = offer;
                     update.phase = "available";
                 }
             }
+            refreshOffer(update.automatic);
         } catch (const std::exception&) {
             update.error = "无法读取或保存更新状态";
             update.phase = "failed";
@@ -38,7 +39,7 @@ void Studio::saveUpdatePolicy() {
     try {
         writeFile(data() / L"updates.json", json{{"automatic", update.automatic},
                                                  {"next", update.nextCheck},
-                                                 {"available", update.available},
+                                                 {"available", update.stable},
                                                  {"current", CUEFRAME_VERSION}}
                                                 .dump());
     } catch (const std::exception&) {
@@ -49,14 +50,33 @@ void Studio::notifyUpdate() {
     send({{"event", "update"},
           {"phase", update.phase},
           {"available", update.available},
+          {"development", update.development},
+          {"local", !update.local.version.empty()},
           {"automatic", update.automatic},
           {"progress", update.progress},
           {"error", update.error}});
 }
+bool Studio::refreshOffer(bool discover) {
+    auto channel = updates::development();
+    const bool useLocal = discover && channel.preferred(update.stable, CUEFRAME_VERSION);
+    auto selected = useLocal ? channel.candidate : updates::Release{};
+    auto version = useLocal ? selected.version : update.stable;
+    if (update.local == selected && update.available == version && update.development == channel.enabled)
+        return false;
+    update.local = std::move(selected);
+    update.available = std::move(version);
+    update.development = channel.enabled;
+    update.error.clear();
+    update.phase = update.available.empty() ? "idle" : "available";
+    return true;
+}
 void Studio::pollUpdates() {
-    if (!update.automatic || update.working() || !webReady || !canSwitch() || unixSeconds() < update.nextCheck)
+    if (update.working() || !webReady || !canSwitch())
         return;
-    requestUpdate(false);
+    if (refreshOffer(update.automatic || !update.local.version.empty()))
+        notifyUpdate();
+    if (update.automatic && unixSeconds() >= update.nextCheck)
+        requestUpdate(false);
 }
 bool Studio::safeToRestart() const {
     return webReady && canSwitch() && !observer && !result && (ticket.empty() || draftDone);
@@ -77,6 +97,11 @@ void Studio::updateError(const string& reason) {
 void Studio::requestUpdate(bool install) {
     if (closing || update.working() || (install && update.available.empty()))
         return;
+    // Never silently replace the user's selection with a different source or rebuilt ZIP.
+    if (install && refreshOffer()) {
+        notifyUpdate();
+        return;
+    }
     if (install && !safeToRestart()) {
         updateError(!ticket.empty() && !draftDone ? "请先关闭对话中的 CueFrame 面板" : interrupted);
         return;
@@ -86,17 +111,21 @@ void Studio::requestUpdate(bool install) {
     update.phase = install ? "fetching" : "checking";
     notifyUpdate();
     try {
-        updateWorker = std::jthread([this, install, expected = update.available](std::stop_token stop) {
+        updateWorker = std::jthread([this, install, expected = update.available, local = update.local](std::stop_token stop) {
             json result{{"event", "updateTask"}};
             try {
                 // Re-check on click. A withdrawn or superseded offer must not be installed.
-                auto latest = updates::latest(stop);
+                const bool fromDisk = install && !local.version.empty();
+                auto latest = fromDisk ? local : updates::latest(stop);
                 if (install && latest.version == expected) {
-                    auto zip = updates::package(latest, stop, [this](int percent) {
+                    auto progress = [this](int percent) {
                         post({{"event", "updateTask"}, {"progress", percent}});
-                    });
+                    };
+                    auto zip = fromDisk ? updates::localPackage(latest) : updates::package(latest, stop, progress);
                     if (stop.stop_requested())
                         return;
+                    if (fromDisk)
+                        progress(100);
                     auto file = updates::stage(latest, zip, CUEFRAME_VERSION);
                     result["staged"] = utf8(file.native());
                 } else {
@@ -129,13 +158,24 @@ void Studio::receiveUpdate(const json& event) {
         if (!install) {
             update.nextCheck = unixSeconds() + 3600;
             saveUpdatePolicy();
+            refreshOffer();
+            if (!update.local.version.empty()) {
+                update.phase = "available";
+                update.error.clear();
+                notifyUpdate();
+                return;
+            }
+        } else if (refreshOffer()) {
+            notifyUpdate();
+            return;
         }
         updateError(event.at("error").get<string>());
         return;
     }
     if (event.contains("latest")) {
         auto version = event.at("latest").get<string>();
-        update.available = updates::versionNumber(version) > updates::versionNumber(CUEFRAME_VERSION) ? version : "";
+        update.stable = updates::versionNumber(version) > updates::versionNumber(CUEFRAME_VERSION) ? version : "";
+        refreshOffer();
         update.phase = update.available.empty() ? "current" : "available";
         update.nextCheck = unixSeconds() + day;
         saveUpdatePolicy();
@@ -146,6 +186,10 @@ void Studio::receiveUpdate(const json& event) {
     // during the download. A busy studio requires another explicit click.
     if (!safeToRestart()) {
         updateError(interrupted);
+        return;
+    }
+    if (refreshOffer()) {
+        notifyUpdate();
         return;
     }
     try {

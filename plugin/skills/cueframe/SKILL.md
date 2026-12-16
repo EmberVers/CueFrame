@@ -18,7 +18,7 @@ description: Open CueFrame for user-controlled Windows screenshots, annotated sc
 
 - 用户要找回、直接打开录屏气泡时，用 cueframe_open，view 为 bubble。要主窗口用 window。检查返回的 state 和 window。opened 表示窗口已显示，reviewing 表示选区待确认，recording 或 paused 表示已找回工具条。遇到旧版 capture 状态时保留当前操作，不要强制退出或把创建进程成功当作气泡已显示。没有工具更新时可在对应插件目录运行 `bin/CueFrame.exe --cli open bubble`。
 
-- 用户要求检查更新时用 cueframe_check_update 或 `--cli update check` 查询个人仓库 EmberVers/CueFrame 的正式版。仅查询版本，不触发安装。0.5.0 起有新版时点气泡左端下载箭头或「设置 → 更新」中的更新按钮，下载校验后重启。旧版用户需从 Releases 手动升级一次。更新不改正在服务的旧连接，判断运行版本看 window.version。
+- 用户要求检查更新时用 cueframe_check_update 或 `--cli update check`。默认查 EmberVers/CueFrame 正式版。0.5.5 起，显式启用本地开发渠道的机器还会比较本机验收包，source 为 local 时没有下载网址。仅查询，不安装。0.5.0 起有新版时可点气泡左端下载箭头或「设置 → 更新」中的更新按钮，校验后重启。更早的版本从 Releases 手动升级。更新不改正在服务的旧连接，判断运行版本看 window.version。
 - 查看设置和六个键位用 cueframe_settings。改键用 cueframe_set_hotkey，action 可选 screenshot、record、freeze、pause、finish、draw，binding 如 Ctrl+Alt+J，空字符串清空。冲突会保留原绑定。改完读回核对。
 - 点标题栏的减号收起为置顶气泡，点气泡最右侧的四角图标恢复原页面。Alt+F4 关闭面板后仍保留气泡。普通复制完成或取消框选也回到气泡。退出需右键单击通知区域图标并选择「退出 CueFrame」。旧版的 `window.state=tray` 表示仅显示通知区域图标，可用 `cueframe_open` 找回。`window.trayIcon` 表示 Windows 是否能定位图标，`window.toolWindow` 表示是否使用免任务栏按钮的窗口样式。
 - 框选后在录屏工具条开关麦克风、系统声音或选择帧率只影响本次。远程画面排障时区分接口版本和 `window.version`，后者是交互窗口的实际版本。若系统无法过滤固定区域，可重选后单击目标窗口，用「跟随窗口」录制。

@@ -144,9 +144,9 @@ def updates(page):
         if(j.action==='ready')recv({event:'init',version:'0.5.0',settings:{},devices:[],mode:'home'})}}
     """)
     page.goto(url)
-    def status(phase,version='',percent=0,error=''):
+    def status(phase,version='',percent=0,error='',local=False):
         page.evaluate("event=>recv(event)",dict(event='update',phase=phase,available=version,
-                                                automatic=True,progress=percent,error=error))
+                                                automatic=True,progress=percent,error=error,local=local,development=local))
     status('idle')
     page.locator('#settingsBtn').click()
     page.get_by_role('radio',name='更新',exact=True).click()
@@ -165,6 +165,11 @@ def updates(page):
         status('available','0.5.1')
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     page.screenshot(path=out/'settings-update.png')
+    assert page.locator('#localChannel').is_hidden()
+    status('available','1.2.3',local=True)
+    assert page.locator('#updateStatus').inner_text()=='本地开发版 1.2.3'
+    assert page.locator('#localChannel').is_visible()
+    page.screenshot(path=out/'settings-local-update.png')
     status('current')
     page.evaluate("recv({event:'compact',value:true})")
     page.set_viewport_size({'width':133,'height':37})
@@ -195,6 +200,10 @@ def updates(page):
     assert button.is_enabled() and '重试' in button.get_attribute('aria-label')
     button.click()
     assert page.evaluate("messages.filter(m=>m.action==='installUpdate').length")==2
+    status('available','1.2.3',local=True)
+    assert button.count()==1 and button.get_attribute('aria-label')=='更新到本地开发版 1.2.3 并重启'
+    button.click()
+    assert page.evaluate("messages.at(-1)")==dict(action='installUpdate')
     status('current')
     assert page.evaluate("messages.filter(m=>m.action==='bubbleSize').at(-1).width")==133
     assert page.locator('#bubble button').count()==3

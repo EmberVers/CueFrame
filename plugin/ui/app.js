@@ -412,8 +412,9 @@
     view.updateBubble(j);
     const fetching=j.phase==='fetching',checking=j.phase==='checking';
     const status=$('updateStatus');
-    status.textContent=j.error||(checking?'正在检查…':fetching?(j.progress===100?'正在校验…':'下载中 '+j.progress+'%'):
-      j.available?'新版本 '+j.available:j.phase==='current'?'已是最新版本':'');
+    $('localChannel').hidden=!j.development;
+    status.textContent=j.error||(checking?'正在检查…':fetching?(j.local||j.progress===100?'正在校验…':'下载中 '+j.progress+'%'):
+      j.available?(j.local?'本地开发版 ':'新版本 ')+j.available:j.phase==='current'?'已是最新版本':'');
     status.classList.toggle('fault',!!j.error);
     $('settingsBtn').classList.toggle('has-update',!!j.available);
     $('autoUpdate').setValue(j.automatic);
