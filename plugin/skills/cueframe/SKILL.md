@@ -1,9 +1,12 @@
 ---
 name: cueframe
-description: Open CueFrame for user-controlled Windows screenshots, annotated screen recordings, freezing and narrating, or microphone tests. Manage local history, cleanup, pins, hotkeys and recording preferences. Read a specific CueFrame PNG or MP4 that the user has chosen to share.
+description: Open CueFrame for user-controlled Windows screenshots, annotated screen recordings, microphone tests or a local reference board with images, GIFs and frame-accurate clips. Manage local history, cleanup, pins, hotkeys and recording preferences. Read a specific CueFrame PNG or MP4 that the user has chosen to share.
 ---
 
 # CueFrame
+
+- 用户想打开参考画板、比对动图或取帧取段时，用 `cueframe_open` 传 `{"view":"board"}`，或运行 `CueFrame.exe --cli open board`。返回的 `window.state` 为 `board` 才表示进入画板。打开画板不授权读取、发送或下载素材。
+- 画板从 1 开始计帧，起止帧都算在内。标记范围后按 K 提取片段，再复制片段才能只分享该段。直接复制原视频或打包 .frameref 可能包含整段原片和原声。保存的链接可能包含分享参数。
 
 - 用户要自己截图、录屏或边讲边画时，优先调用 cueframe_panel 打开当前会话的 CueFrame 面板。面板由用户触发采集。客户端没有展示侧栏，或用户要直接打开本机窗口时，调用 cueframe_open。两个入口只需要选一个。
 - 仅按用户要求管理本地素材与设置。不要擅自录屏、开启麦克风、读取媒体内容或猜测最新文件。截图双击选区完成，录屏按停止完成。成功后已复制 PNG 图片或 MP4 文件，用户可在目标会话直接粘贴。需要预览或重新复制时从历史打开。不要把剪贴板里的文件自动加入对话。

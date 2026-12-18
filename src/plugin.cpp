@@ -15,8 +15,11 @@ static string packageHtml() {
             throw std::runtime_error("界面资源不完整，请重新安装 CueFrame");
         html.replace(target, text.size(), repl);
     };
-    // A Codex panel is a single offline resource, without access to the
+    // An MCP panel is a single offline resource, without access to the
     // desktop's virtual host or optional local web fonts.
+    replace("connect-src https://board.cueframe.invalid;", "connect-src 'none';");
+    for (int i = 0; i < 2; ++i)
+        replace(" https://board.cueframe.invalid;", ";");
     for (auto name : {"gate.css", "style.css"})
         replace(string("<link rel=\"stylesheet\" href=\"") + name + "\">",
                 "<style>" + readFile(ui / name) + "</style>");
@@ -56,18 +59,21 @@ static PROCESS_INFORMATION launchStudio(const wstring& flags, const fs::path& bi
 }
 // Creating a process does not prove a launcher is visible. The child may
 // exit immediately after handing off to a hidden instance.
-json openLauncher(bool asBubble, const fs::path& installed) {
+json openLauncher(const string& view, const fs::path& installed) {
+    if (view != "window" && view != "bubble" && view != "board")
+        throw std::runtime_error("请选择主窗口、气泡或参考画板");
     auto state = InstanceGate::windowStatus();
     if (state.value("state", "") == "capture" && !state.value("visible", false)) {
         const bool raised = InstanceGate::recoverLegacyTools();
         return {{"state", "capture"}, {"window", state}, {"toolbarRaised", raised}};
     }
-    auto pi = launchStudio(asBubble ? L" --bubble" : L"", installed.empty() ? executable() : installed);
+    auto pi = launchStudio(view == "bubble" ? L" --bubble" : view == "board" ? L" --board" : L"",
+                           installed.empty() ? executable() : installed);
     struct Release {
         HANDLE process;
         ~Release() { CloseHandle(process); }
     } hold{pi.hProcess};
-    const auto until = GetTickCount64() + (installed.empty() ? 5000 : 15000);
+    const auto until = GetTickCount64() + (installed.empty() && view != "board" ? 5000 : 15000);
     bool finished = false;
     do {
         if (!finished)
@@ -85,7 +91,7 @@ json openLauncher(bool asBubble, const fs::path& installed) {
                 return {{"state", mode}, {"window", state}};
             continue;
         }
-        if ((mode == (asBubble ? "bubble" : "window") || mode == "protected") && state.value("visible", false) &&
+        if ((mode == view || (view == "window" && mode == "board") || mode == "protected") && state.value("visible", false) &&
             state.value("onScreen", false) && !state.value("minimized", false) && !state.value("cloaked", false))
             return {{"state", mode == "protected" ? "protected" : "opened"}, {"window", state}};
     } while (GetTickCount64() < until);
@@ -132,12 +138,14 @@ static json tools() {
               {"title", "打开 CueFrame 窗口"},
               {"description",
                "Open the native Windows CueFrame launcher for a user who wants to capture, annotate "
-               "or test their microphone. Use view=bubble for the floating toolbar. Does not capture automatically."},
+               "or test their microphone. Use view=bubble for the floating toolbar or view=board for the local "
+               "reference board. Does not capture or share media automatically."},
               {"inputSchema",
                {{"type", "object"},
-                {"properties", {{"view", {{"type", "string"}, {"enum", json::array({"window", "bubble"})}}}}},
+                {"properties", {{"view", {{"type", "string"}, {"enum", json::array({"window", "bubble", "board"})}}}}},
                 {"additionalProperties", false}}},
-              {"annotations", {{"readOnlyHint", false}, {"destructiveHint", false}, {"openWorldHint", false}}}},
+              {"annotations", {{"readOnlyHint", false}, {"destructiveHint", false}, {"openWorldHint", false}}},
+              {"_meta", {{"ui", {{"visibility", json::array({"app", "model"})}}}}}},
          appTool(
              "cueframe_launch", "Open the local recorder for this conversation panel.",
              {{"mode", {{"type", "string"}, {"enum", json::array({"shot", "video", "home", "settings", "history"})}}},
@@ -162,12 +170,11 @@ static json invoke(string name, const json& args) {
         body["panel"] = true;
     } else if (name == "cueframe_open") {
         const auto view = args.value("view", "window");
-        if (view != "window" && view != "bubble")
-            throw std::runtime_error("请选择主窗口或气泡");
-        body = openLauncher(view == "bubble");
+        body = openLauncher(view);
         auto state = body.at("state").get<string>();
         if (state == "opened")
-            description = view == "bubble" ? "CueFrame 气泡已显示。" : "CueFrame 主窗口已显示。";
+            description = view == "bubble" ? "CueFrame 气泡已显示。" :
+                          body.at("window").value("state","") == "board" ? "CueFrame 参考画板已显示。" : "CueFrame 主窗口已显示。";
         else if (state == "reviewing")
             description = "已找回上次的选区，请在 CueFrame 窗口选择继续或放弃。";
         else if (state == "recording" || state == "paused")

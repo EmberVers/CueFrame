@@ -21,6 +21,13 @@
 - `src/plugin.cpp` 的 stdio 服务和 WebView2 共用 `plugin/ui/Index.html`、`view.js`、`style.css` 和 `app.js`。`view.js` 负责控件组装，`app.js` 负责状态与消息。MCP Apps 的 ui/message 必须带 send=false，草稿能力不可用时退回复制。
 - 先变更 CMake 项目版本并构建，再同步 `plugin/plugin.json`。本地市场已指向此仓，提前改清单可能缓存旧二进制。发布升级后从开始菜单启动新版，核实单实例接管。禁止按进程名批量终止，不能打断录制或丢弃用户草稿。
 
+## 参考画板
+
+- 画板复用 Studio，保持气泡尺寸和普通采集流程。首页、历史、预览与 `cueframe_open` 的 `view=board` 进入同一工作区。只有从展开的画板发起的采集才自动回到这张画板。正在加入的素材、未保存内容和原有对话草稿都要保护。
+- `board/` 的桌面交互通过 CMake 生成的 RCDATA 编入两个宿主。只在首次打开画板时加载，内嵌助手面板不接触素材或本机文件桥。改动后须重新构建。来源导入、文档、片段、网络、可选组件分别由 `src/board_*.cpp` 承担。
+- 内部帧号从 1 开始，选段包含两端。右键单项操作绑定被点击的素材。索引和定位完成前不能展示片段的原片起始画面。保存会打包整条原片，复制片段或导出片段只包含指定范围。只读兼容导入不自动写回、不自动跟随外部路径，重开链接卡片不联网。
+- 在 `-Checks` 构建后，依次运行 `python -B -X utf8 tests/board_ui.py`、`tests/board_host.py`、`tests/board_media.py`、`tests/board_storage.py`、`tests/board_pur.py`，以及 `build/Release/CueFrameLinkChecks.exe`、`build/Release/CueFrameChecks.exe --board-tools offline`。真实下载测试为单独的 `--board-tools video`、`--board-tools links`、`--board-tools public`。实测画板和图像留在 `build/Release/check/board-host`，不随安装包分发。
+
 ## 在线更新和发布
 
 - 本地渠道只在显式启用的 Windows 账户生效。验收新版本后，在隔离树运行 `pwsh -File tools/prepare-release.ps1`，确认发布回执和实际版本。不要自动启用其他机器或把渠道开关、候选清单和 ZIP 提交到仓库。应用只读固定目录，点击后重新校验来源、版本、大小和哈希，复用正式版的解包、忙碌保护和单实例接管。用 `tests/local_channel.ps1`、`tests/updates.py`、`--web` 和 `tests/ui.py` 验证。

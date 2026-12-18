@@ -27,7 +27,7 @@ body::-webkit-scrollbar-thumb{background:var(--border);border-radius:var(--contr
   background-position:center;
   background-size:var(--grid-spacing) var(--grid-spacing)
 }
-.targets{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border-block-end:var(--rule-width) solid var(--divider)}
+.targets{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-block-end:var(--rule-width) solid var(--divider)}
 .main-action{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;
   min-width:0;gap:var(--space);height:clamp(calc(var(--row-height) * 2 + var(--panel-inset)),30vh,calc(var(--row-height) * 4));
   border:0;background:transparent;padding:var(--gap) var(--space);cursor:pointer;transition:background var(--quick)}
@@ -38,6 +38,10 @@ body::-webkit-scrollbar-thumb{background:var(--border);border-radius:var(--contr
 .main-action strong{font:var(--font-subject);color:var(--ink-strong);letter-spacing:var(--nav-label-spacing)}
 .main-action span{font:var(--font-key);color:var(--ink-subtle);white-space:nowrap}
 .main-action span.long-key{letter-spacing:normal;font-size:var(--text-xs)}
+@media(max-width:390px){
+  .targets:has(.long-key){grid-template-columns:1fr 1fr .76fr}
+  .main-action span.long-key{font-size:min(2.88vw,var(--text-xs))}
+}
 .main-action .art{height:clamp(var(--tool-size),12vh,calc(var(--row-height) + var(--panel-inset)));width:auto;
   max-width:100%;stroke-width:2;stroke-linejoin:round;fill:none;color:var(--ink);transition:transform var(--quick)}
 .art .frame,.art .ridge{stroke:currentColor}
@@ -100,6 +104,7 @@ small,.sample-meta,.meters,#fileInfo{font:var(--font-caption);color:var(--muted)
   min-height:calc(var(--row-height) + var(--panel-inset));text-align:left;cursor:pointer;border:0;
   padding:var(--button-gap) calc(2 * var(--button-height) + var(--panel-inset) + var(--space)) var(--button-gap) var(--panel-inset);background:transparent}
 .history-open>div{min-width:0;flex:1}
+.history-entry:has(.history-board) .history-open{padding-right:calc(3 * var(--button-height) + var(--panel-inset) + 2 * var(--space))}
 .history-open>svg{color:var(--icon-muted)}
 .history-open>svg:last-child{position:absolute;right:var(--panel-inset)}
 .history-open span,.history-open small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

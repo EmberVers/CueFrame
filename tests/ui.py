@@ -229,7 +229,7 @@ def gate_settings(page):
       })}
     }""")
     page.goto(url)
-    assert page.evaluate("kernels.length===1 && kernels[0].gate_abi()===1 && typeof kernels[0].send==='function'")
+    assert page.evaluate("kernels.length===1 && kernels[0].gate_abi()===2 && typeof kernels[0].send==='function'")
     def switch_edge(key):
         box=page.locator('input[data-key='+key+']').bounding_box()
         assert box and box['height']>0
@@ -365,7 +365,14 @@ def history(page, touch=False):
         tip.wait_for(state='visible')
         assert tip.count()==1 and label in tip.inner_text() and detail in tip.inner_text()
         assert tip.get_attribute('id') in button.get_attribute('aria-describedby').split()
-        assert tip.evaluate('el=>getComputedStyle(el).backgroundColor')=='rgb(255, 135, 62)'
+        assert tip.evaluate("""el=>{
+            const reference=document.createElement('span');
+            reference.style.backgroundColor='var(--tooltip-bg)';
+            document.body.append(reference);
+            const expected=getComputedStyle(reference).backgroundColor;
+            reference.remove();
+            return expected!=='rgba(0, 0, 0, 0)' && getComputedStyle(el).backgroundColor===expected;
+        }""")
         assert button.evaluate("""b=>{
             const r=b.getBoundingClientRect(),t=document.querySelector('[role=tooltip]').getBoundingClientRect()
             return t.left>=0 && t.right<=innerWidth && t.top>=0 && t.bottom<=innerHeight &&

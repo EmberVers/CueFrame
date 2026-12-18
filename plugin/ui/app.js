@@ -10,6 +10,22 @@
   let samples=null, inputs=[], pendingTicket=null, pollTimer=0, retryPayload=null, busy=false;
   const view=CueView,notice=view.setup(post),svg=view.glyph;
   const thumbs=view.thumbnails();
+  $('boardBtn').onclick=()=>openBoard();
+  async function openBoard(name){
+    if(waiting||runningTest||clip?.draft||busy)return;
+    silence();notice.hide();
+    if(embedded){
+      busy=true;
+      try{
+        const reply=await call('cueframe_open',{view:'board'});
+        if(reply.state!=='opened')warn('请先完成 CueFrame 窗口里的操作。');
+      }catch(e){warn(e.message)}
+      finally{busy=false}
+      return;
+    }
+    if(!native)return warn('请从本机 CueFrame 打开参考画板。');
+    post('board',{op:'show',name:name||''});
+  }
   const size = bytes => bytes>=1073741824?(bytes/1073741824).toFixed(1)+' GB':
     bytes<1048576?Math.ceil(bytes/1024)+' KB':(bytes/1048576).toFixed(1)+' MB';
   let historyLimit=30;
@@ -137,7 +153,7 @@
     if(e.key==='Escape'&&document.querySelector('[role=tooltip]:popover-open'))tooltipEscape.add(e);
   },true);
   document.addEventListener('keydown',e=>{
-    if(e.defaultPrevented||e.isComposing||e.key!=='Escape'||document.querySelector('dialog[open]')||
+    if(document.body.classList.contains('in-board')||e.defaultPrevented||e.isComposing||e.key!=='Escape'||document.querySelector('dialog[open]')||
        document.body.classList.contains('mini'))return;
     if(editing>=0){endEdit();return}
     if(document.fullscreenElement||document.querySelector('[popover]:popover-open'))return;
@@ -156,6 +172,12 @@
     return (d.getMonth()+1)+' 月 '+d.getDate()+' 日到期';
   }
   function controls(){
+    if(native){
+      const toBoard=view.action('toBoardBtn','加入参考画板','canvas');
+      toBoard.hidden=false;
+      toBoard.disabled=waiting||!!clip.draft;
+      toBoard.onclick=()=>openBoard(clip?.name);
+    }
     $('reveal').hidden=!!clip.draft;
     const keep=view.action('keepBtn','保存 '+days+' 天','save');
     keep.hidden=!clip.draft;
@@ -204,6 +226,7 @@
     silence();page=name;warn('');
     all('#studio>section').forEach(s=>s.hidden=s.id!==name);
     $('backBtn').hidden=name==='home'||name==='pending';
+    if(name!=='preview')$('toBoardBtn').hidden=true;
     document.querySelector('#titlebar .logo').toggleAttribute('hidden',!$('backBtn').hidden);
     document.querySelector('h1').textContent=({prefs:'设置',history:'历史',preview:'预览'})[name]||'CueFrame';
     $('settingsBtn').hidden=name==='prefs'||name==='pending';
@@ -387,7 +410,14 @@
       view.pinState(pin,item.pinned,days);
       pin.onclick=()=>editHistory(item,'historyPin',!item.pinned);
       remove.onclick=()=>askDelete(item,remove);
-      tools.append(pin,remove);
+      tools.append(pin);
+      if(native){
+        const add=view.command('加入参考画板','canvas');
+        add.classList.add('history-board');
+        add.onclick=()=>openBoard(item.name);
+        tools.append(add);
+      }
+      tools.append(remove);
       row.append(open,tools);root.append(row);
     }
     function appendBatch(){

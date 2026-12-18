@@ -16,6 +16,7 @@ class InstanceGate {
     static uint64_t version();
     static constexpr ULONG_PTR activate = 0x43465531; // CFU1
     static constexpr ULONG_PTR activateBubble = 0x43465532;
+    static constexpr ULONG_PTR activateBoard = 0x43465533;
     static constexpr UINT inspect = WM_APP + 35;
     static constexpr UINT trayId = 101;
     enum State : LRESULT {
@@ -30,7 +31,8 @@ class InstanceGate {
         paused,
         saving,
         protectedView,
-        tray
+        tray,
+        boardView
     };
     static constexpr UINT retire = WM_APP + 33;
     static constexpr UINT refresh = WM_APP + 34;
@@ -39,7 +41,8 @@ class InstanceGate {
     static bool recoverLegacyTools();
     static string notify(Change change);
     static bool dismissLegacy();
-    bool enter(const string& ticket, uint64_t build = version(), bool asBubble = false, bool updating = false);
+    bool enter(const string& ticket, uint64_t build = version(), bool asBubble = false, bool updating = false,
+               const fs::path& board = {});
     void ready(HWND window, uint64_t build = version());
     void release();
 };

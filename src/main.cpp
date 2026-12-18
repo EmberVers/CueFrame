@@ -2,6 +2,7 @@
 #include "controls.h"
 #include "plugin.h"
 #include "studio.h"
+#include "board_store.h"
 #include "update.h"
 #include <commctrl.h>
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
@@ -25,6 +26,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         return cf::cli(parts);
     }
     auto ticket = cf::utf8(arg(2));
+    cf::fs::path board;
+    if (mode == L"--board")
+        board = arg(2).empty() ? cf::fs::path(L"@board") : cf::fs::path(arg(2));
+    else if (auto ext = cf::board::extension(mode); ext == ".frameref" || ext == ".pur")
+        board = mode;
     LocalFree(args);
     if (mode == L"--mcp")
         return cf::serve();
@@ -35,7 +41,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         cf::Studio window;
         return window.run(mode == L"--panel" && cf::validToken(ticket) ? ticket : "",
                           mode == L"--bubble" || mode == L"--upgrade-bubble",
-                          mode == L"--upgrade" || mode == L"--upgrade-bubble");
+                          mode == L"--upgrade" || mode == L"--upgrade-bubble", board);
     } catch (const std::exception& e) {
         MessageBoxW(nullptr, cf::wide(e.what()).c_str(), L"CueFrame", MB_ICONERROR);
         return 1;

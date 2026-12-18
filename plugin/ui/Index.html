@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob: https://clips.cueframe.invalid https://drafts.cueframe.invalid; media-src data: blob: https://clips.cueframe.invalid https://drafts.cueframe.invalid; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob: https://clips.cueframe.invalid https://drafts.cueframe.invalid https://board.cueframe.invalid; media-src data: blob: https://clips.cueframe.invalid https://drafts.cueframe.invalid https://board.cueframe.invalid; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; connect-src https://board.cueframe.invalid; base-uri 'none'; form-action 'none'">
 <title>CueFrame</title>
 <link rel="stylesheet" href="gate.css">
 <link rel="stylesheet" href="style.css">
@@ -29,7 +29,7 @@
     <svg class="logo" aria-hidden="true"><use href="#cf-mark"/></svg>
     <h1>CueFrame</h1><span id="session" hidden></span>
     <div class="spacer"></div>
-    <span id="historyBtn"></span><span id="settingsBtn"></span>
+    <span id="toBoardBtn" hidden></span><span id="historyBtn"></span><span id="settingsBtn"></span>
     <i class="divider native"></i><span id="minBtn"></span>
   </header>
   <div id="notice" role="alert" hidden></div>
@@ -52,6 +52,15 @@
           <path class="crosshair" d="M89 42v16m-8-7h16"/>
         </svg>
         <strong>截图标注</strong><span id="shotKey">PNG</span>
+      </button>
+      <button class="main-action" id="boardBtn" aria-label="参考画板">
+        <svg class="art" viewBox="0 0 116 60" aria-hidden="true">
+          <path class="frame" d="M41 13l29-5 3 13M40 21L23 25l6 27 11-3M74 24l17 4-5 24-11-3"/>
+          <rect class="landscape" x="38" y="19" width="39" height="29" rx="2"/>
+          <rect class="frame" x="38" y="19" width="39" height="29" rx="2"/>
+          <path class="trace" d="M54 27l10 6.5L54 40Z"/>
+        </svg>
+        <strong>参考画板</strong><span>.frameref</span>
       </button>
     </div>
     <div id="soundBox" class="properties">

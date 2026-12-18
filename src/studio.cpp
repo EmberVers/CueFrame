@@ -1,5 +1,6 @@
 #include "studio.h"
 #include "gate_tokens.h"
+#include "board_store.h"
 #include "version.h"
 #include "plugin.h"
 #include "controls.h"
@@ -8,7 +9,7 @@
 #include <wtsapi32.h>
 namespace cf {
 using Microsoft::WRL::Callback;
-static constexpr UINT packet = WM_APP + 26, completed = WM_APP + 27, exitNow = WM_APP + 28;
+static constexpr UINT packet = WM_APP + 26, completed = WM_APP + 27;
 static constexpr UINT refreshMessage = WM_APP + 29, restoreBubble = WM_APP + 37;
 static constexpr UINT observerDone = WM_APP + 38;
 #ifdef CUEFRAME_CHECKS
@@ -177,6 +178,8 @@ void Studio::collapse(bool asBubble, bool dismiss) {
                      SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOACTIVATE);
         fitFrame();
         send({{"event", "compact"}, {"value", false}});
+        if (desk.active)
+            boardTop();
     }
 }
 std::unique_ptr<Overlay> Studio::makeOverlay() {
@@ -198,6 +201,9 @@ void Studio::start(bool record) {
         return;
     if (keyPeers(hwnd).flags & capturing)
         throw std::runtime_error("请先完成另一窗口中的采集");
+    desk.capture = desk.active && !compact;
+    if (desk.capture)
+        send({{"event", "board"}, {"what", "capturing"}});
     bubbleTip.reset();
     audition.stop();
     routeKeys(KeyMode::capturing);
@@ -346,6 +352,10 @@ void Studio::endCapture() {
     overlay.reset();
     if (observer)
         observer->showObserver(true);
+    if (std::exchange(desk.capture, false)) {
+        returnToBoard();
+        return;
+    }
     bool recorded = result && !result->path.empty();
     if (recorded) {
         // Move once, before advertising the stable filename to Explorer.
@@ -388,6 +398,10 @@ void Studio::endCapture() {
 }
 void Studio::receive(const json& j) {
     string action = j.value("action", "");
+    if (action == "board" && !closing) {
+        receiveBoard(j);
+        return;
+    }
     if (!closing && overlay && overlay->parked() && action == "selectionChoice") {
         if (j.value("discard", false))
             overlay->requestClose();
@@ -494,6 +508,8 @@ void Studio::receive(const json& j) {
         initial = false;
         if (std::exchange(requestBubble, false))
             revealLauncher(true);
+        if (!desk.requested.empty())
+            showBoard();
     } else if (action == "confirming") {
         confirming = j.value("value", false);
     } else if (action == "listenKeys") {
@@ -631,6 +647,10 @@ void Studio::receive(const json& j) {
     }
 }
 void Studio::shutdown() {
+    desk.queue.clear();
+    for (auto& [id, worker] : desk.workers)
+        worker.request_stop();
+    desk.workers.clear();
     updateWorker.request_stop();
     if (updateProcess)
         CloseHandle(std::exchange(updateProcess, nullptr));
@@ -671,6 +691,9 @@ HRESULT Studio::attach(ICoreWebView2Controller* instance) {
     check(bridge->SetVirtualHostNameToFolderMapping(L"drafts.cueframe.invalid", drafts().c_str(),
                                                     COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS),
           "无法预览本机草稿");
+    check(bridge->SetVirtualHostNameToFolderMapping(L"board.cueframe.invalid", board::media().c_str(),
+                                                    COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW),
+          "无法预览画板素材");
     ComPtr<ICoreWebView2Controller2> c2;
     if (SUCCEEDED(controller.As(&c2)))
         c2->put_DefaultBackgroundColor(
@@ -708,7 +731,10 @@ HRESULT Studio::attach(ICoreWebView2Controller* instance) {
                 CoTaskMemFree(content);
                 if (j.is_object())
                     try {
-                        receive(j);
+                        if (j.value("action", "") == "board")
+                            boardWebMessage(j, args);
+                        else
+                            receive(j);
                     } catch (const std::exception& e) {
                         error(e.what());
                     }
@@ -809,9 +835,26 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
             return InstanceGate::launching;
         if (testing || confirming || waitingAck || isDraft(current) || keyMode == KeyMode::editing)
             return InstanceGate::protectedView;
+        if (!compact && desk.active)
+            return InstanceGate::boardView;
         return compact ? InstanceGate::bubble : InstanceGate::window;
     case WM_COPYDATA: {
         const auto* data = reinterpret_cast<const COPYDATASTRUCT*>(lp);
+        if (data && data->dwData == InstanceGate::activateBoard && data->lpData && data->cbData > 0 &&
+            data->cbData <= 65534 && data->cbData % sizeof(wchar_t) == 0) {
+            if (!canSwitch())
+                return FALSE;
+            wstring path(static_cast<const wchar_t*>(data->lpData), data->cbData / sizeof(wchar_t));
+            if (path.find(L'\0') != wstring::npos)
+                return FALSE;
+            auto ext = board::extension(path);
+            if (path != L"@board" && ext != ".frameref" && ext != ".pur")
+                return FALSE;
+            desk.requested = path;
+            if (webReady)
+                showBoard();
+            return TRUE;
+        }
         if (data && data->dwData == InstanceGate::activateBubble && !data->cbData)
             return activate("", true);
         if (!data || data->dwData != InstanceGate::activate)
@@ -853,7 +896,14 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         if (closing)
             return 1;
-        if (observer || !canSwitch())
+        if (desk.dirty && canSwitch() && !observer) {
+            // A board may be edited for days. Do not strand a second process
+            // holding the instance lock until a future manual save.
+            showBoard();
+            send({{"event","board"}, {"what","notice"}, {"text","请先保存画板，再打开新版 CueFrame"}});
+            return 0;
+        }
+        if (observer || !canSwitch() || desk.busy() || desk.dirty)
             return 2;
         closing = true;
         PostMessageW(hwnd, exitNow, 0, 0);
@@ -929,7 +979,7 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
         if (!compact && !fullscreen) {
             auto i = reinterpret_cast<MINMAXINFO*>(lp);
             int d = GetDpiForWindow(hwnd);
-            i->ptMinTrackSize = {MulDiv(360, d, 96), MulDiv(420, d, 96)};
+            i->ptMinTrackSize = {MulDiv(desk.active ? 620 : 360, d, 96), MulDiv(420, d, 96)};
         }
         return 0;
     case WM_TIMER:
@@ -965,6 +1015,16 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
             pending.swap(inbox);
         }
         for (auto& m : pending) {
+            if (m.value("event", "") == "boardDialog") {
+                if (!closing)
+                    boardWebMessage(m.at("request"), nullptr);
+                continue;
+            }
+            if (m.value("event", "") == "boardTask") {
+                if (!closing)
+                    boardResult(std::move(m));
+                continue;
+            }
             if (m.value("event", "") == "updateTask") {
                 if (!closing)
                     receiveUpdate(m);
@@ -1079,6 +1139,8 @@ bool Studio::activate(const string& id, bool asBubble) {
     // A panel can replace an idle request. Its new identity must never
     // inherit another conversation's media or unacknowledged delivery.
     auto next = request.value("mode", "home");
+    if (desk.active)
+        hideBoard();
     auto prefs =
         Settings::parse(request.contains("settings") ? request.at("settings") : readJson(data() / L"settings.json"));
     if (!ticket.empty() && !draftDone)
@@ -1098,11 +1160,12 @@ bool Studio::activate(const string& id, bool asBubble) {
     }
     return true;
 }
-int Studio::run(string id, bool asBubble, bool updating) {
+int Studio::run(string id, bool asBubble, bool updating, const fs::path& board) {
     requestBubble = asBubble;
     InstanceGate gate;
-    if (!gate.enter(id, InstanceGate::version(), asBubble, updating))
+    if (!gate.enter(id, InstanceGate::version(), asBubble, updating, board))
         return 0;
+    desk.requested = board;
     loadBubble();
     config = Settings::parse(readJson(data() / L"settings.json"));
     if (!id.empty() && !activate(id))
@@ -1186,7 +1249,7 @@ void Studio::fitFrame() {
     SetWindowRgn(hwnd, fullscreen ? nullptr : CreateRoundRectRgn(0, 0, width(r) + 1, height(r) + 1, radius, radius),
                  TRUE);
     if (controller) {
-        int pad = compact || fullscreen ? 0 : MulDiv(gate::space, dpi, 96);
+        int pad = compact || fullscreen || desk.active ? 0 : MulDiv(gate::space, dpi, 96);
         InflateRect(&r, -pad, -pad);
         controller->put_Bounds(r);
     }
@@ -1202,6 +1265,10 @@ void Studio::quitFromTray() {
         revealLauncher(false);
         quitPending = true;
         send({{"event", "closing"}});
+        return;
+    }
+    if (desk.busy() || desk.dirty) {
+        showBoard({{"quit", true}});
         return;
     }
     closing = true;

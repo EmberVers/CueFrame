@@ -7,6 +7,7 @@
 namespace cf {
 void setTestRoot(const fs::path&);
 struct StudioProbe {
+    static void boardDesktop(const fs::path& dir, json& doc);
     // Non-activating, hidden processes exercise the same admission lock and
     // WM_COPYDATA/retirement handlers, with a separate class and data root.
     static int instance(const fs::path& dir, const string& group, int patch, string id, bool draft) {

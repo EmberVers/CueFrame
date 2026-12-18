@@ -1,0 +1,302 @@
+#pragma once
+#include "board_store.h"
+#include "board_association.h"
+
+namespace cf {
+// Same desktop binary resources and WebView2 bridge. Windows file pickers
+// are replaced by fixed inputs and the clipboard by a private IDataObject.
+void StudioProbe::boardDesktop(const fs::path& dir, json& doc) {
+    using Clip = ClipboardProbe;
+    setTestRoot(dir / L"profile");
+    Studio s;
+    WNDCLASSEXW wc{sizeof(wc)};
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpfnWndProc = Studio::dispatch;
+    wc.lpszClassName = L"CueFrame.Board.Offscreen";
+    RegisterClassExW(&wc);
+    auto window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wc.lpszClassName, L"Board QA",
+                                  WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX, desktop().left - 2400,
+                                  desktop().top - 2400, 424, 462, nullptr, nullptr, wc.hInstance, &s);
+    require(window != nullptr, "no board test window");
+    s.clipboard = MediaClipboard{Clip::open, Clip::empty, Clip::set, Clip::close};
+    auto js = [&](const wchar_t* code) { return script(s, code); };
+    auto until = [&](const wchar_t* code, const char* why) { spin([&] { return js(code) == true; }, why, 15000); };
+    auto key = [&](const wchar_t* ch, bool ctrl = false, bool shift = false) {
+        auto evt =
+            json{{"key", utf8(ch)}, {"bubbles", true}, {"cancelable", true}, {"ctrlKey", ctrl}, {"shiftKey", shift}};
+        js((L"document.querySelector('.cf-viewport').dispatchEvent(new KeyboardEvent('keydown'," + wide(evt.dump()) +
+            L"))")
+               .c_str());
+    };
+    auto file = dir / L"节奏测试.frameref";
+    auto inspectBars = [&](const string& name) {
+        auto bounds = js(L"(()=>{const r=document.querySelector('.cf-media video').getBoundingClientRect();"
+                         "return [r.left/innerWidth,r.top/innerHeight,r.right/innerWidth,r.bottom/innerHeight]})()");
+        doc["bars"][name] = bounds;
+        snap(s, dir / (name + ".png"));
+    };
+    auto still = dir / L"蓝色.png";
+    auto gif = dir / L"动图.gif";
+    auto movie = dir / L"test.mp4";
+    // Test Open With only under a unique disposable key. No shell file
+    // association or existing settings are read, changed or announced.
+    {
+        const wstring testKey = L"Software\\CueFrame.AssociationTest." + wide(token());
+        HKEY hive{};
+        DWORD disposition{};
+        require(RegCreateKeyExW(HKEY_CURRENT_USER, testKey.c_str(), 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &hive,
+                                &disposition) == ERROR_SUCCESS &&
+                    disposition == REG_CREATED_NEW_KEY,
+                "test key");
+        struct Cleanup {
+            HKEY key;
+            const wstring& name;
+            ~Cleanup() {
+                RegCloseKey(key);
+                RegDeleteTreeW(HKEY_CURRENT_USER, name.c_str());
+            }
+        } wipe{hive, testKey};
+        const wchar_t owner[] = L"KeepMe";
+        require(RegSetKeyValueW(hive, L".frameref", nullptr, REG_SZ, owner, sizeof(owner)) == ERROR_SUCCESS,
+                "seed association");
+        board::registerOpenWith(hive, executable());
+        board::registerOpenWith(hive, executable());
+        auto value = [&](const wchar_t* where) {
+            wchar_t text[4096]{};
+            DWORD bytes = sizeof(text);
+            require(RegGetValueW(hive, where, nullptr, RRF_RT_REG_SZ, nullptr, text, &bytes) == ERROR_SUCCESS,
+                    "test value");
+            return wstring(text);
+        };
+        require(value(L".frameref") == owner && value(L"CueFrame.Board.1\\shell\\open\\command") ==
+                                                    L"\"" + executable().native() + L"\" --board \"%1\"",
+                "wrong handler or default overwritten");
+        require(RegGetValueW(hive, L".frameref\\OpenWithProgids", L"CueFrame.Board.1", RRF_RT_REG_NONE, nullptr,
+                             nullptr, nullptr) == ERROR_SUCCESS &&
+                    RegGetValueW(hive, L".pur", nullptr, RRF_RT_ANY, nullptr, nullptr, nullptr) ==
+                        ERROR_FILE_NOT_FOUND,
+                "unexpected file type change");
+        doc["openWith"] = "existing default and .pur preserved";
+    }
+    auto draft = clipName(false);
+    fs::copy_file(still, draft);
+    auto original = keep(draft, true);
+    auto singleCopy = [&](const string& suffix) {
+        spin([&] { return Clip::object && !s.desk.busy(); }, "clipboard result missing", 15000);
+        require(Clip::has(CF_HDROP) && !Clip::has(CF_TEXT) && !Clip::has(CF_UNICODETEXT), "copied a path");
+        Clip::Read paths(CF_HDROP);
+        auto h = static_cast<HDROP>(paths.get());
+        wchar_t buf[2048]{};
+        require(DragQueryFileW(h, 0xffffffff, nullptr, 0) == 1 && DragQueryFileW(h, 0, buf, 2048),
+                "expected single item");
+        require(fs::is_regular_file(buf) && board::extension(buf) == suffix, "wrong clipboard extension");
+        return fs::path(buf);
+    };
+    try {
+        s.fitFrame();
+        ShowWindow(window, SW_SHOWNOACTIVATE);
+        s.launchWeb();
+        spin([&] { return s.webReady; }, "WebView2 not ready", 16000);
+        delay(180);
+        snap(s, dir / "home.png");
+        js(L"window.qaErrors=[];window.qaBridge=[];window.addEventListener('error',e=>qaErrors.push(e.message));"
+           "window.chrome.webview.addEventListener('message',e=>{if(e.data.event==='board')"
+           "qaBridge.push([e.data.what,e.data.op,e.data.id,e.data.error||''])})");
+        clickButton(s, L"#boardBtn");
+        spin([&] { return s.desk.active && s.desk.mounted; }, "real launcher failed to open embedded board");
+        until(L"!!document.querySelector('.cf-welcome:not([hidden])') && qaBridge.some(r=>r[1]==='restore')",
+              "no board draft");
+        require(SendMessageW(window, InstanceGate::inspect, 0, 0) == InstanceGate::boardView,
+                "board status unavailable");
+        snap(s, dir / "empty.png");
+        // Repack an independently generated scene with the production writer,
+        // reopen via the same WM_COPYDATA path as Windows Open With.
+        const auto example = dir / L"CueFrame 弹跳节奏.frameref";
+        board::pack(example, board::load(dir / L"scene.frameref"));
+        COPYDATASTRUCT packet{InstanceGate::activateBoard, DWORD(example.native().size() * sizeof(wchar_t)),
+                              (void*)example.c_str()};
+        require(SendMessageW(window, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&packet)), "Open With rejected");
+        until(L"document.querySelectorAll('.cf-media').length===6 && "
+              L"document.querySelectorAll('.cf-region').length===2 && "
+              "document.querySelector('.cf-media video')?.readyState>=2 && document.querySelector('.cf-media "
+              "canvas')?.width===640 && "
+              "[...document.querySelectorAll('.cf-media img')].every(im=>im.naturalWidth===640) && "
+              "document.querySelector('.cf-title span').textContent==='CueFrame 弹跳节奏'",
+              "sample scene incomplete");
+        spin([&] { return !s.desk.busy(); }, "sample indexing");
+        snap(s, dir / "scene.png");
+        clickButton(s, L".cf-region-heading");
+        key(L" ");
+        until(L"!document.querySelector('.cf-media video').paused", "frame did not start movies");
+        key(L" ");
+        until(L"document.querySelector('.cf-media video').paused", "frame did not pause movies");
+        clickButton(s, L".cf-media");
+        until(L"document.querySelector('.cf-range-caption')?.textContent.includes('42')", "scene range");
+        snap(s, dir / "scene-range.png");
+        key(L"k", true);
+        until(L"!document.querySelector('.cf-media')", "sample reset failed");
+        doc["example"] = "WM_COPYDATA / video, GIF, labels, note, region playback";
+        clickButton(s, L".cf-head [aria-label=本地素材]");
+        until(L"!!document.querySelector('dialog[open] .cf-history-row')", "history did not populate");
+        clickButton(s, L".cf-history-row");
+        clickButton(s, L"dialog[open] .gate-dialog-actions button:last-child");
+        until(L"document.querySelector('.cf-media img')?.naturalWidth===400", "history image not loaded");
+        require(s.desk.dirty && !s.safeToRestart(), "dirty document not protected");
+        // This CDP drag targets the isolated WebView, not the user's desktop.
+        for (auto kind : {"dragEnter", "dragOver", "drop"}) {
+            bool got = false;
+            HRESULT status = E_PENDING;
+            auto cb = Microsoft::WRL::Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+                [&](HRESULT hr, LPCWSTR) {
+                    status = hr;
+                    got = true;
+                    return S_OK;
+                });
+            json drop = {{"type", kind},
+                         {"x", 420},
+                         {"y", 320},
+                         {"data",
+                          {{"items", json::array()},
+                           {"files", json::array({utf8(gif.native()), utf8(movie.native())})},
+                           {"dragOperationsMask", 1}}}};
+            check(s.web->CallDevToolsProtocolMethod(L"Input.dispatchDragEvent", wide(drop.dump()).c_str(), cb.Get()),
+                  "drag refused");
+            spin([&] { return got; }, "drag did not arrive");
+            check(status, "WebView2 drag failed");
+        }
+        until(L"document.querySelector('.cf-media video')?.videoWidth===512 && "
+              "document.querySelector('.cf-media canvas')?.width===192 && "
+              "document.querySelector('.cf-frame-box:not([hidden])')?.textContent.includes('96')",
+              "video, GIF or frame count missing");
+        key(L" ");
+        key(L"Escape");
+        key(L"a");
+        delay(50);
+        clickButton(s, L".cf-world .cf-media:last-child");
+        key(L"Home");
+        auto seek = [&](int frame) {
+            js((L"(()=>{const f=document.querySelector('.cf-frame-box input');f.focus();f.value='" +
+                std::to_wstring(frame) +
+                L"';f.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));})()")
+                   .c_str());
+        };
+        seek(24);
+        key(L"[");
+        seek(65);
+        key(L"]");
+        until(L"document.querySelector('.cf-range-caption').textContent.includes('42') && "
+              "Math.abs(document.querySelector('.cf-media video').currentTime-64/24)<.01",
+              "bad seek or inclusive range");
+        doc["range"] = js(L"document.querySelector('.cf-range-caption').textContent");
+        inspectBars("timeline");
+        key(L"k");
+        until(L"document.querySelectorAll('.cf-media').length===4 && document.querySelectorAll('.cf-media "
+              L"video').length===2",
+              "range extraction failed");
+        Clip::object.Reset();
+        key(L"c", true);
+        fs::copy_file(singleCopy(".mp4"), dir / L"taken.mp4", fs::copy_options::overwrite_existing);
+        key(L"s", false, true);
+        until(L"document.querySelectorAll('.cf-media').length===5 && document.querySelector('.cf-media:last-child "
+              L"img')?.naturalWidth===512",
+              "full-size still not rendered");
+        clickButton(s, L".cf-world .cf-media:last-child");
+        Clip::object.Reset();
+        key(L"c", true);
+        auto copy = singleCopy(".png");
+        require(Clip::has(CF_DIB) && Clip::has(RegisterClipboardFormatW(L"PNG")), "missing PNG or bitmap");
+        fs::copy_file(copy, dir / L"taken.png", fs::copy_options::overwrite_existing);
+        // Inject only the target path, keeping the real Ctrl+S, ZIP writer,
+        // session assignment, async completion and re-open path.
+        s.desk.file = file;
+        key(L"s", true);
+        until(L"!!document.querySelector('dialog[open]')", "no portable-media warning");
+        clickButton(s, L"dialog[open] .gate-dialog-actions button:last-child");
+        spin([&] { return !s.desk.dirty && !s.desk.busy() && fs::exists(file); }, "no saved board");
+        until(L"document.querySelector('.cf-title span').textContent==='节奏测试'", "wrong file label");
+        auto portable = board::load(file);
+        require(portable.at("nodes").size() == 5, "portable document incomplete");
+        const auto& clip = portable.at("nodes").at(3);
+        auto exportItem = [&](const char* mode, const wchar_t* target) {
+            json item = {{"mode", mode}, {"key", clip.at("key")}, {"first", 24}, {"last", 65}};
+            board::Request req{{{"op", "export"}, {"items", json::array({item})}}, {}, dir / target};
+            board::execute(req, {}, [](const json&) {});
+        };
+        exportItem("frame", L"帧导出.png");
+        exportItem("clip", L"片段导出.mp4");
+        require(readFile(dir / L"帧导出.png") == readFile(copy), "exported PNG and copied frame differ");
+        Clip::object.Reset();
+        key(L"a", true);
+        key(L"c", true);
+        spin([&] { return Clip::object && !s.desk.busy(); }, "multiple file copy", 12000);
+        {
+            Clip::Read files(CF_HDROP);
+            auto drop = static_cast<HDROP>(files.get());
+            require(DragQueryFileW(drop, 0xffffffff, nullptr, 0) == 5 && !Clip::has(CF_UNICODETEXT),
+                    "multi-copy incomplete");
+            auto bytes = [&](int index) {
+                wchar_t name[2048]{};
+                require(DragQueryFileW(drop, index, name, 2048) > 0, "missing copied filename");
+                return readFile(name);
+            };
+            require(bytes(0) == readFile(still) && bytes(1) == readFile(gif) && bytes(2) == readFile(movie) &&
+                        bytes(3) != readFile(movie) && bytes(4) == readFile(copy),
+                    "original or segment bytes incorrect");
+            doc["multi"] = 5;
+        }
+        key(L"k", true);
+        until(L"!!document.querySelector('.cf-welcome:not([hidden])') && !document.querySelector('.cf-media')",
+              "new board failed");
+        s.desk.requested = file;
+        s.showBoard();
+        until(L"document.querySelectorAll('.cf-media').length===5 && document.querySelectorAll('.cf-media "
+              L"video').length===2 "
+              "&& [...document.querySelectorAll('.cf-media video')].every(v=>v.readyState>=2&&v.paused)",
+              "reopened media not paused");
+        key(L"a");
+        delay(80);
+        inspectBars("reopened");
+        require(lookup(original).life == Life::pinned, "board changed history pin");
+        // Drive only the post-capture handoff, never the user's desktop or mic.
+        const auto shot = clipName(false);
+        fs::copy_file(still, shot);
+        s.desk.capture = true;
+        s.result = Result{shot};
+        s.endCapture();
+        until(L"document.querySelectorAll('.cf-media').length===6", "finished shot was not added");
+        require(s.desk.active && isClip(clips() / shot.filename()), "capture did not retain its normal saved file");
+        clickButton(s, L".cf-head [aria-label=收起为气泡]");
+        spin([&] { return s.compact && s.desk.active; }, "board lost compact state");
+        until(L"document.body.classList.contains('mini') && document.querySelector('#refBoard').offsetWidth===0",
+              "board overlays bubble");
+        s.collapse(false);
+        until(L"document.querySelector('#refBoard').offsetWidth>0", "bubble did not expand back to board");
+        clickButton(s, L".cf-head button:first-child");
+        spin([&] { return !s.desk.active; }, "back did not restore launcher");
+        require(MonitorFromWindow(window, MONITOR_DEFAULTTONULL) == nullptr, "test window moved onscreen");
+        clickButton(s, L"#boardBtn");
+        until(
+            L"document.querySelector('#refBoard').offsetWidth>0 && document.querySelectorAll('.cf-media').length===6",
+            "board did not survive return");
+        doc["errors"] = js(L"qaErrors");
+        require(doc.at("errors").empty(), "script errors");
+        doc["events"] = js(L"qaBridge.filter(e=>e[0]==='result')");
+        doc["count"] = board::restore().at("doc").at("nodes").size();
+        require(doc.at("count") == 6, "session not persisted");
+        s.quitFromTray();
+        until(L"!!document.querySelector('dialog[open]')", "no dirty exit guard");
+        clickButton(s, L"dialog[open] .gate-dialog-actions button:nth-child(2)");
+        spin([&] { return !IsWindow(window); }, "keep draft and quit failed");
+        doc["clipboard"] = "private IDataObject / HDROP, DIB, PNG";
+    } catch (...) {
+        if (s.web && IsWindow(window)) {
+            doc["web"] = js(L"({errors:window.qaErrors,events:window.qaBridge?.slice(-20),text:document.body."
+                            L"innerText.slice(-440)})");
+            snap(s, dir / "failure.png");
+            s.closing = true;
+            DestroyWindow(window);
+        }
+        throw;
+    }
+}
+} // namespace cf

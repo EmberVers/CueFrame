@@ -1,6 +1,6 @@
 # CueFrame
 
-在 Windows 上框选画面，边讲边画。麦克风、系统声音、指针和标注按同一条时间线录进 MP4，也可以只截一张 PNG。截图双击即复制，录屏停止即复制。可独立运行，也能通过标准 MCP 或命令行接入不同助手。
+在 Windows 上框选画面，边讲边画。截图双击即复制，录屏停止即复制。可以把截图、动图和视频放在同一张参考画板上对比、加便签、取帧和取段。可独立运行，也能通过标准 MCP 或命令行接入不同助手。
 
 [下载最新版 · Windows x64](https://github.com/EmberVers/CueFrame/releases/latest) · [查看发布记录](https://github.com/EmberVers/CueFrame/releases) · [反馈问题](https://github.com/EmberVers/CueFrame/issues)
 
@@ -88,6 +88,27 @@ codex plugin add cueframe@cueframe-local
 5. 从历史打开素材可以预览、重新复制或固定。MP4 通过 Windows 文件剪贴板传递，粘贴前请保留原文件。若目标应用只接收文本，可在历史中点文件夹，再从目录中选择附件。
 6. 从 Codex 面板采集不会自动填入草稿或发送消息。要引用历史素材，从面板打开历史，选中后点「加入当前对话」。小截图可直接加入草稿，视频和大图以本机引用加入。提交对话后分析素材可能上传所选文件。
 
+### 参考画板
+
+展开气泡，点首页「参考画板」。直接拖入文件，或按 Ctrl+V 粘贴图片、素材文件和公开视频链接。画板顶部可从历史多选，也能截图、录屏到当前位置所在的画板。历史里的素材可悬停点画板图标加入。画板会保留自己的素材副本，移除画板元素不会删除原件。
+
+| 想做的事 | 操作 |
+| --- | --- |
+| 移动视野 | 中键拖动或按住 Alt 拖空白，滚轮缩放，A 看全图，F 聚焦所选 |
+| 整理素材 | Shift 加选，Ctrl 切换，按住两者减选。拖选框角点等比缩放，右键排列或对齐 |
+| 注释与分组 | C 创建注释框。拖标题带走完全落在框内的素材，拖边只改框，删除框保留内容。F2 改名或打标签，Ctrl+N 写便签，Ctrl+G 编组，Ctrl+Shift+G 解除 |
+| 同步看片 | 选中多个视频、GIF 或框标题，空格统一播放或暂停，Shift+空格从头开始。画板静音播放，F11 全屏，Tab 隐藏控件 |
+| 找到一帧 | 输入帧号按回车。左右键走一帧，按住 Shift 走十帧，Alt 拖动画面逐帧看。悬停预览不改变播放位置 |
+| 截取片段 | [ 和 ] 标记起止帧，K 取段。第 24 到 65 帧共 42 帧。上轨调范围，下轨调位置。Alt+X 清除范围，Shift+S 始终取静帧 |
+| 复制或导出 | Ctrl+C 复制所选文件，Ctrl+Shift+C 复制当前帧，右键导出 PNG 或片段。只在原片上打标记时，Ctrl+C 仍复制整条原片 |
+| 保存与打开 | Ctrl+S 打包，Ctrl+Shift+S 另存，Ctrl+O 打开，Ctrl+K 新建。点文件名可添加到 Windows 的 .frameref 打开方式。F1 查看快捷键 |
+
+**只分享片段时，先按 K，再选中取出的片段复制或导出。** 画板文件会打包完整原片和原声，同一来源去重。链接卡片保留完整网址，分享前请检查参数。画板保留本机草稿，重开暂停播放。没有草稿引用的缓存和复制文件在七天后再次打开画板时清理。需要长期保留的内容请保存到自己的目录。
+
+**兼容导入** 支持读取常见的 .frameref 打包结构和纯 JSON 画板。外链文件需手动重新定位。PureRef 2.1 的内嵌图片、GIF 和基础文字可只读导入，分组按位置展开，裁剪取原图，外链、手绘和复杂样式可能跳过。转换后另存为 .frameref，不写回 .pur。跨软件交换前请保留原文件。
+
+**按需组件** 截图、录屏和基本画板无需安装 FFmpeg。逐帧和导出优先使用已就绪的 FFmpeg 与 FFprobe。缺少组件时可在画板选项里确认下载，程序会校验固定版本和文件摘要。网页卡片使用 yt-dlp。粘贴网页链接时会尝试读取公开信息，选择清晰度后才下载视频，重开画板不访问这些链接。登录、脚本挑战、加密或分片流可能只能保留网址。仅下载有权使用的内容。
+
 ### 边讲边画
 
 - 点画笔旁的星光图标切换手势识别，CueFrame 会记住开关。关闭时保留原笔迹。开启时，松手后会尝试把一笔画出的直线、矩形、圆或椭圆规整，画长线后向斜后方回钩可生成箭头。识别不清的线条保留原样。
@@ -106,7 +127,9 @@ codex plugin add cueframe@cueframe-local
 - 截图和视频保存在 `%LOCALAPPDATA%\CueFrame\Clips`。默认保存 7 天，可选 1、3、7、14、30、90 天，影响之后的保存。启动、查看历史以及运行时每 15 分钟检查到期项。关闭软件期间不运行清理任务。旧文件、同名替换文件和固定素材不自动删除。
 - 预览阶段的临时文件位于 `%LOCALAPPDATA%\CueFrame\Drafts`。主动丢弃会删除本次草稿。若录制意外中断，查看该目录里的 `.part.mp4`。能否恢复取决于是否已写完可播放的分段。
 
-## 用 Codex 管理
+## 用助手管理
+
+支持标准 MCP 的助手可调用 `cueframe_open` 并传 `{"view":"board"}`。不支持内嵌面板也能打开本机参考画板。不会自动分享画板或复制其中的文件。
 
 可以直接说「CueFrame 录屏键改成 Ctrl+Alt+R」「把人声增益改成 15 dB」或「清理 CueFrame 未固定的历史」。插件只读取管理所需的文件信息，删除默认保留固定项和旧版素材。只有明确要求时才包含这些素材。未保存的草稿始终排除。
 
@@ -119,6 +142,7 @@ $exe = (Resolve-Path .\plugin\bin\CueFrame.exe).Path
 & $exe --cli update check | ConvertFrom-Json
 & $exe --cli open bubble | ConvertFrom-Json
 & $exe --cli open window | ConvertFrom-Json
+& $exe --cli open board | ConvertFrom-Json
 & $exe --cli history list --limit 10 | ConvertFrom-Json
 & $exe --cli history clean | ConvertFrom-Json
 ```
@@ -147,6 +171,8 @@ pwsh -File tools/build.ps1
 工作流构建并测试 Windows x64 包，在同一提交上对齐 `Dev`、`Release` 和版本标签，核对草稿中的 ZIP 和 SHA-256 后才公开。普通推送不会触发发布。发布完成后拉取最新 `Dev`，保留自动生成的版本提交。
 
 ## 第三方组件
+
+- 画板可选下载 [FFmpeg Windows essentials](https://github.com/GyanD/codexffmpeg/releases/tag/9.1) 或 [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12)。二者不在 CueFrame 安装包内。各自的许可随组件保存到本机的 CueFrame/Tools 目录。
 
 - miniz 的许可见 `plugin/assets/miniz-license.txt`。
 

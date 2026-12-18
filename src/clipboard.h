@@ -9,5 +9,6 @@ struct MediaClipboard {
     decltype(&SetClipboardData) set = SetClipboardData;
     decltype(&CloseClipboard) close = CloseClipboard;
     void copy(HWND owner, const fs::path& file) const;
+    void publishFiles(HWND owner, const vector<fs::path>& files, const fs::path& png = {}) const;
 };
 } // namespace cf

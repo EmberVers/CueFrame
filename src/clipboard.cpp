@@ -74,15 +74,26 @@ void imageBlocks(const fs::path& file, Block& encoded, Block& dib) {
 void MediaClipboard::copy(HWND owner, const fs::path& file) const {
     if (!isClip(file) || !file.is_absolute())
         throw std::runtime_error("素材已被移走，请刷新历史");
-    const bool image = file.extension() == L".png";
+    publishFiles(owner, {file}, file.extension() == L".png" ? file : fs::path{});
+}
+void MediaClipboard::publishFiles(HWND owner, const vector<fs::path>& paths, const fs::path& preview) const {
+    if (paths.empty())
+        throw std::runtime_error("未选择素材");
+    const bool image = !preview.empty();
     Block png, dib, files, effect;
     if (image)
-        imageBlocks(file, png, dib);
+        imageBlocks(preview, png, dib);
 
     // CF_HDROP is a shell file transfer, not pasted text. Even a large MP4
     // needs only a double-NUL-terminated filename in the clipboard itself.
-    const auto& name = file.native();
-    auto drop = static_cast<DROPFILES*>(files.allocate(sizeof(DROPFILES) + (name.size() + 2) * sizeof(wchar_t)));
+    wstring name;
+    for (auto& file : paths) {
+        if (!file.is_absolute() || !fs::is_regular_file(file))
+            throw std::runtime_error("素材已被移走");
+        name.append(file.native());
+        name += L'\0';
+    }
+    auto drop = static_cast<DROPFILES*>(files.allocate(sizeof(DROPFILES) + (name.size() + 1) * sizeof(wchar_t)));
     drop->pFiles = sizeof(*drop);
     drop->fWide = TRUE;
     memcpy(drop + 1, name.data(), name.size() * sizeof(wchar_t));

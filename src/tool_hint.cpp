@@ -60,7 +60,7 @@ void ToolHint::show(wstring label, RECT strip, int center) {
         g.Clear(0);
         g.SetSmoothingMode(gd::SmoothingModeAntiAlias);
         g.SetTextRenderingHint(gd::TextRenderingHintAntiAliasGridFit);
-        gd::SolidBrush background(gate::signal), ink(gate::onSignal);
+        gd::SolidBrush background(gate::tipBg), ink(gate::tipInk);
         rounded(g, background, 0, 0, float(w), float(h), gate::radius * scale);
         g.DrawString(label.data(), int(label.size()), &font, gd::RectF(float(pad), 0, float(w - 2 * pad), float(h)),
                      &format, &ink);

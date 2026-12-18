@@ -2,6 +2,7 @@
 #include "overlay.h"
 #include "clipboard.h"
 #include "update.h"
+#include "board_jobs.h"
 #include <WebView2.h>
 #include <wrl/event.h>
 namespace cf {
@@ -12,6 +13,7 @@ class Studio {
     MediaClipboard clipboard;
     ToolHint bubbleTip;
     HWND hwnd = nullptr;
+    static constexpr UINT exitNow = WM_APP + 28;
     static constexpr UINT trayMessage = WM_APP + 36, trayTimer = 6;
     bool trayActive = false, trayV4 = false, quitPending = false;
     enum class TrayChoice : UINT { toggle = 1, quit, observe };
@@ -53,6 +55,26 @@ class Studio {
     std::unique_ptr<Sound> fixture;
     std::mutex inboxLock;
     std::deque<json> inbox;
+    struct BoardView {
+        bool active = false, loading = false, mounted = false, top = false, capture = false, dirty = false;
+        RECT previous{}, bounds{};
+        int captureId = 0;
+        size_t networkJobs = 0;
+        fs::path file, requested;
+        json intent;
+        std::deque<board::Request> queue;
+        std::map<int, std::jthread> workers;
+        bool busy() const { return !workers.empty() || !queue.empty() || loading; }
+    } desk;
+    void showBoard(json intent = json::object());
+    void hideBoard();
+    void receiveBoard(const json& j, vector<fs::path> files = {});
+    void boardResult(json j);
+    void queueBoard(board::Request request);
+    void pumpBoard();
+    void returnToBoard();
+    void boardTop();
+    void boardWebMessage(const json& j, ICoreWebView2WebMessageReceivedEventArgs* args);
     std::optional<Result> result;
     fs::path current;
     struct UpdateState {
@@ -124,6 +146,6 @@ class Studio {
     void launchWeb();
 
   public:
-    int run(string id, bool asBubble = false, bool updating = false);
+    int run(string id, bool asBubble = false, bool updating = false, const fs::path& board = {});
 };
 } // namespace cf

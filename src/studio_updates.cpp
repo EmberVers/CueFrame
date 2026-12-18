@@ -79,7 +79,8 @@ void Studio::pollUpdates() {
         requestUpdate(false);
 }
 bool Studio::safeToRestart() const {
-    return webReady && canSwitch() && !observer && !result && (ticket.empty() || draftDone);
+    return webReady && canSwitch() && !desk.busy() && !desk.dirty && !observer && !result &&
+           (ticket.empty() || draftDone);
 }
 void Studio::updateError(const string& reason) {
     update.phase = "failed";

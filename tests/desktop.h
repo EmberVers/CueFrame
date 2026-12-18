@@ -156,10 +156,16 @@ struct Harness {
             const auto pixels = surface.pixels;
             const int count = surface.w * surface.h;
             require(surface.w == width(t) && surface.h == height(t) &&
-                        std::count(pixels, pixels + count, gate::signal) > count / 2 &&
+                        std::count(pixels, pixels + count, gate::tipBg) > count / 2 &&
                         std::count_if(
                             pixels, pixels + count,
-                            [](uint32_t color) { return (color >> 24) == 255 && ((color >> 16) & 255) < 110; }) > 8,
+                            [](uint32_t color) {
+                                if ((color >> 24) != 255) return false;
+                                for (int shift : {0,8,16})
+                                    if (std::abs(int((color >> shift) & 255) - int((gate::tipInk >> shift) & 255))>60)
+                                        return false;
+                                return true;
+                            }) > 8,
                     "bubble hint missing Gate background or text");
             doc["hintGeometry"].push_back(
                 {{"tip", {t.left, t.top, t.right, t.bottom}}, {"bar", {b.left, b.top, b.right, b.bottom}}});

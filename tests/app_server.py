@@ -36,7 +36,7 @@ try:
  print('tools',list(match['tools']),'resources',match['resources'])
  required={'cueframe_settings','cueframe_check_update','cueframe_set_hotkey','cueframe_set_preference','cueframe_history','cueframe_manage_history'}
  assert required.issubset(match['tools'])
- assert match['tools']['cueframe_open']['inputSchema']['properties']['view']['enum']==['window','bubble']
+ assert match['tools']['cueframe_open']['inputSchema']['properties']['view']['enum']==['window','bubble','board']
  assert match['tools']['cueframe_manage_history']['annotations']['destructiveHint']
  print('meta',match['tools']['cueframe_panel'].get('_meta'))
  prefs=call('mcpServer/tool/call',{'threadId':tid,'server':match['name'],'tool':'cueframe_settings','arguments':{}})

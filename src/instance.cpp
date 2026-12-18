@@ -192,8 +192,8 @@ static json describe(const Peer& p) {
         info["state"] = "bubble";
     // The owner knows whether the capture is waiting for input, paused or live.
     static constexpr const char* names[]{"unknown",   "launching", "window", "bubble", "selecting", "ready",
-                                         "reviewing", "recording", "paused", "saving", "protected", "tray"};
-    static_assert(std::size(names) == InstanceGate::tray + 1);
+                                         "reviewing", "recording", "paused", "saving", "protected", "tray", "board"};
+    static_assert(std::size(names) == InstanceGate::boardView + 1);
     DWORD_PTR state = 0;
     if (p.modern &&
         !SendMessageTimeoutW(p.window, InstanceGate::inspect, 0, 0, SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 400, &state))
@@ -241,7 +241,7 @@ static void raiseWindow(const Peer& p) {
     SetForegroundWindow(p.window);
 #endif
 }
-static bool wake(const Peer& p, const string& ticket, bool asBubble) {
+static bool wake(const Peer& p, const string& ticket, bool asBubble, const fs::path& board = {}) {
     if (!p.alive())
         return false;
 #ifndef CUEFRAME_CHECKS
@@ -249,6 +249,8 @@ static bool wake(const Peer& p, const string& ticket, bool asBubble) {
 #endif
     COPYDATASTRUCT data{asBubble ? InstanceGate::activateBubble : InstanceGate::activate, DWORD(ticket.size()),
                         ticket.empty() ? nullptr : (void*)ticket.data()};
+    if (!board.empty())
+        data = {InstanceGate::activateBoard, DWORD(board.native().size() * sizeof(wchar_t)), (void*)board.c_str()};
     DWORD_PTR accepted = 0;
     bool sent = SendMessageTimeoutW(p.window, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&data),
                                     SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 2500, &accepted) != 0;
@@ -374,7 +376,7 @@ void InstanceGate::release() {
     owner = false;
     lock = nullptr;
 }
-bool InstanceGate::enter(const string& ticket, uint64_t build, bool asBubble, bool updating) {
+bool InstanceGate::enter(const string& ticket, uint64_t build, bool asBubble, bool updating, const fs::path& board) {
     lock = CreateMutexW(nullptr, FALSE, gateName);
     auto status = lock ? WaitForSingleObject(lock, 5000) : WAIT_FAILED;
     owner = status == WAIT_OBJECT_0 || status == WAIT_ABANDONED;
@@ -399,7 +401,7 @@ bool InstanceGate::enter(const string& ticket, uint64_t build, bool asBubble, bo
         }
     }
     if (useExisting && list.front().alive()) {
-        if (!wake(list.front(), ticket, asBubble)) {
+        if (!wake(list.front(), ticket, asBubble, board)) {
             if (!list.front().alive())
                 return true;
             busy(ticket);

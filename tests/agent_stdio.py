@@ -55,6 +55,9 @@ def check_mcp(exe, version):
             assert hello["serverInfo"]["name"] == "cueframe" and hello["serverInfo"]["version"] == version
             send("notifications/initialized", {})
             tools = send("tools/list", {}, 2)["tools"]
+            if tuple(map(int, version.split('.'))) >= (0, 6, 0):
+                op = next(t for t in tools if t["name"] == "cueframe_open")
+                assert op["inputSchema"]["properties"]["view"]["enum"] == ["window", "bubble", "board"]
             info = next(t for t in tools if t["name"] == "cueframe_settings")
             assert info["annotations"]["readOnlyHint"] is True
             reply = send("tools/call", dict(name=info["name"], arguments={}), 3)

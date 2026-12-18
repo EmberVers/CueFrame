@@ -204,7 +204,7 @@ json installDesktop() {
     return setup(root().parent_path(), known(FOLDERID_UserProgramFiles) / "CueFrame",
                  known(FOLDERID_Programs) / "CueFrame.lnk", [](const fs::path& binary) {
                      requireIdle(InstanceGate::windowStatus());
-                     auto launched = openLauncher(true, binary);
+                     auto launched = openLauncher("bubble", binary);
                      return launched.at("window");
                  });
 #endif

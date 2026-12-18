@@ -10,8 +10,13 @@
 #include "fixtures.h"
 #include "studio_test.h"
 #include "clipboard_fixture.h"
+#include "board_host.h"
 #include "window_fixture.h"
 #include "update_fixture.h"
+#include "board_media.h"
+#include "board_pur.h"
+#include "board_tools.h"
+#include "board_storage.h"
 namespace cf {
 void setTestRoot(const fs::path&);
 }
@@ -19,6 +24,25 @@ using namespace cf;
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
     auto dir = executable().parent_path() / L"check";
     setTestRoot(dir / L"sandbox");
+    if (wstring(args) == L"--board-web") {
+        json doc;
+        try {
+            Runtime rt;
+            StudioProbe::boardDesktop(dir / L"board-host", doc);
+        } catch (const std::exception& e) {
+            doc["error"] = e.what();
+        }
+        writeFile(dir / L"board-web.json", doc.dump(2));
+        return doc.contains("error");
+    }
+    if (wstring(args).starts_with(L"--board-storage "))
+        return cf::board::checkStorage();
+    if (wstring(args).starts_with(L"--board-tools "))
+        return cf::board::checkTools();
+    if (wstring(args).starts_with(L"--board-media "))
+        return cf::board::checkMedia();
+    if (wstring(args).starts_with(L"--board-pur "))
+        return cf::board::checkPur();
     if (wstring(args) == L"--relay-cli" || wstring(args) == L"--relay-mcp") {
         auto id = readJson(dir / "update-test.json").value("sandbox", "");
         if (!validToken(id))

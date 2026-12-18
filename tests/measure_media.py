@@ -1,6 +1,6 @@
 """Validate the exported media, not the event model. FFmpeg is a test reader only."""
 from pathlib import Path
-import cv2, json, numpy as np, subprocess
+import cv2, json, numpy as np, re, subprocess
 folder=Path(__file__).resolve().parents[1]/'build/Release/check'
 def load(name):
  return json.loads((folder/(name+'.json')).read_text('utf8'))
@@ -114,9 +114,18 @@ def check_toolbar_palette(report):
  assert len(frames)==report['frames'] and len(frames)>20
  def has_bar(frame):
   return (frame.max(axis=2)<95).sum()>8000
+ # Compare the encoded pixels with the exported G.A.T.E tooltip tokens.
+ # The previous theme used the orange recording accent for the background.
+ tokens=(Path(__file__).resolve().parents[1]/'src/gate_tokens.h').read_text('utf8')
+ def bgr(name):
+  match=re.search(r'\b'+name+r' = 0xff([0-9a-f]{6})u;',tokens)
+  assert match, name
+  return np.array(list(bytes.fromhex(match[1]))[::-1],dtype=np.int16)
+ bg,ink=bgr('tipBg'),bgr('tipInk')
  def hint_area(frame):
-  b,g,r=cv2.split(frame[186:211].astype(np.int16))
-  return ((r>180)&(r-g>55)&(g-b>20)).sum()
+  band=frame[186:211].astype(np.int16)
+  if (np.abs(band-ink)<22).all(axis=2).sum()<10:return 0
+  return (np.abs(band-bg)<16).all(axis=2).sum()
  assert has_bar(frames[0]) and not has_bar(frames[-1])
  hints=[n for n,f in enumerate(frames) if hint_area(f)>140]
  assert len(hints)>=4 and hints[0]>0 and hints[-1]<len(frames)-5,hints
