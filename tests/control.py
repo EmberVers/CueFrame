@@ -43,7 +43,14 @@ def edit(action, fail=False, **kwargs):
 
 try:
     live("state","owner")
-    assert cli("status")["running"]
+    desktop_status = cli("status")
+    assert desktop_status["running"]
+    hidden = {"settings":False,"history":False,"board":False}
+    assert desktop_status["window"]["tools"] == hidden
+    assert rpc("cueframe_settings")["window"]["tools"] == hidden
+    assert "open [bubble|settings|history|board|window]" in cli("help")["commands"]
+    cli("open", "board --history", fail=True)
+    rpc("cueframe_open", dict(view="--settings"), fail=True)
     hotkey="Ctrl+Shift+Alt+F19"
     assert cli("hotkeys","set","screenshot",hotkey)["desktop"]=="updated"
     live("ownsShot",True)
@@ -71,6 +78,8 @@ try:
     mcp.stdin.write(json.dumps({"jsonrpc":"2.0","id":4,"method":"tools/list"}).encode()+b"\n")
     mcp.stdin.flush()
     tools=json.loads(mcp.stdout.readline())["result"]["tools"]
+    opener = next(t for t in tools if t["name"]=="cueframe_open")
+    assert opener["inputSchema"]["properties"]["view"]["enum"] == ["window","bubble","board","settings","history"]
     description=next(t["description"] for t in tools if t["name"]=="cueframe_set_preference")
     assert f"fps {'/'.join(map(str,fps))}," in description
     assert f"maxEdge {'/'.join(map(str,max_edge))}," in description

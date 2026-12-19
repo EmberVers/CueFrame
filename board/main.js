@@ -1,4 +1,14 @@
 /* CueFrame • main.js */
+let restoring;
+async function restoreSession() {
+  try {
+    await restoreBoard(await work('正在恢复画板','restore'));
+  } catch (e) {
+    state.tools=await ask('capabilities');
+    state.initialized=true;
+    toast(e.message,'error');
+  }
+}
 async function present(intent={}) {
   state.active=true;
   state.minimized=false;
@@ -7,13 +17,9 @@ async function present(intent={}) {
   backdrop.focus({preventScroll:true});
   viewFrame();
   if (!state.initialized) {
-    try {
-      await restoreBoard(await work('正在恢复画板','restore'));
-    } catch (e) {
-      state.tools=await ask('capabilities');
-      state.initialized=true;
-      toast(e.message,'error');
-    }
+    // Repeated activation and Open With must wait on the same draft.
+    restoring??=restoreSession().finally(()=>{restoring=null;});
+    await restoring;
   }
   if (intent.open) await openFile(true);
   else if (intent.history) await addAssets(await work('正在加入画板','saved',{names:[intent.history]}));
@@ -35,17 +41,16 @@ function asMessage(j) {
   if (j.event==='fullscreen' && state.active && !j.value) {
     state.solo='';state.screen=false;root.classList.remove('is-full');viewFrame();
   }
-  if (j.event==='compact') {
-    state.minimized=!!j.value;
-    pauseForVisibility();
-  }
   if (j.event==='error' && state.active) toast(j.error,'error');
   if (j.event!=='board') return;
   switch(j.what) {
     case 'show': run(()=>present(j.intent));break;
     case 'hide':
-      state.active=false; state.clean=false; root.hidden=true;
+      state.active=false;state.clean=false;state.screen=false;state.solo='';
+      root.hidden=true;root.classList.remove('is-full');
       document.body.classList.remove('in-board');pauseForVisibility();break;
+    case 'maximize':
+      ui.maximize.hidden=!!j.value;ui.restore.hidden=!j.value;break;
     case 'screen':
       if (!j.value) state.solo='';
       state.screen=!!j.value; root.classList.toggle('is-full',state.screen);viewFrame();break;

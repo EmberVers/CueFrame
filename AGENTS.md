@@ -2,16 +2,18 @@
 
 ## 在用户电脑上部署
 
-用户要安装时，优先使用仓库根目录的 `Install.cmd` 或单独下载并运行官方 `tools/bootstrap.ps1`。读取安装回执，按 README「交给助手安装」使用当前宿主的标准 MCP stdio 或 CLI 验证。无需编译或强制安装 Codex。已有 MCP 设置只合并 CueFrame 项，不能清空其他项。若有采集或草稿，保留当前操作。普通部署不启用本地开发渠道。
+用户已长期授权在本机安装和启动 CueFrame 新版。每次本地新版验收通过后，默认直接安装、启动并核验，无需再次询问。用户当次明确要求暂缓时按当次要求执行。优先用已验收版本的 `plugin/bin/CueFrame.exe --cli install`，让开始菜单指向独立的用户程序目录，保留各助手已有连接。升级遇到录制、未保存画板、草稿或等待回执时，保护当前工作，等安全后接管。本机安装与公开发布分别处理。
+
+给其他电脑部署正式版时，优先使用仓库根目录的 `Install.cmd` 或单独下载并运行官方 `tools/bootstrap.ps1`。读取安装回执，按 README「交给助手安装」使用当前宿主的标准 MCP stdio 或 CLI 验证。无需编译或强制安装 Codex。已有 MCP 设置只合并 CueFrame 项，不能清空其他项。若有采集或草稿，保留当前操作。普通部署不启用本地开发渠道。
 
 ## 交互约定
 
-目标是一次视听表达。保留宿主原有听写和语音入口。同一功能只保留一个清晰入口。首页直接调常用参数，快捷键只从右上设置进入，首页绑定提示不可跳转到设置。同一桌面只允许一个交互窗口。重复启动复用它，新版本替换老版本。保护录制和未保存的素材，保留各助手已有的 stdio 连接。用户确认后才把素材交给对应面板，禁止按最后活跃会话猜测目标。
+目标是一次视听表达。保留宿主原有听写和语音入口。同一功能只保留一个清晰入口。桌面气泡常驻，直接提供截图、录屏、画板和设置。右键气泡访问本地素材。只有内嵌助手面板保留首页。同一桌面只允许一个交互实例。重复启动复用它，新版本替换老版本。保护录制和未保存的素材，保留各助手已有的 stdio 连接。用户确认后才把素材交给对应面板，禁止按最后活跃会话猜测目标。
 
 ## 入口
 
 - Windows 桌面用 `src/main.cpp`、`src/studio.cpp`、`src/overlay.cpp`。快捷键在 `src/keys.cpp`，文件生命周期在 `src/storage.cpp`。
-- `src/tray.cpp` 管理通知区域图标。主窗口和气泡都使用 `WS_EX_TOOLWINDOW`。标题栏仅保留最小化作为收起入口，气泡用四角展开图标恢复面板。最小化、Alt+F4、取消框选及完成复制均回到可见的置顶气泡，保留快捷键和气泡位置。日常操作中只有通知区域右键菜单可退出。单实例升级仍走受保护的接管流程。框选确认后的暗幕单独铺在工具条和画布后面，开始录制前撤掉，不能写进素材。
+- `src/tray.cpp` 管理通知区域图标。常驻气泡和各工具窗口使用 `WS_EX_TOOLWINDOW`。`src/studio_bubble.cpp` 使用 DirectComposition 呈现 G.A.T.E 的透明圆角，原生窗口不要重复裁边。`src/studio_tools.cpp` 按需打开独立设置、历史及画板，复用同一个 WebView2 环境。各工具独立关闭。最小化、Alt+F4、取消框选及完成复制均回到可见的置顶气泡，保留快捷键和气泡位置。日常操作中只有通知区域右键菜单可退出。单实例升级仍走受保护的接管流程。框选确认后的暗幕单独铺在工具条和画布后面，开始录制前撤掉，不能写进素材。
 - `src/instance.cpp` 负责跨版本启动互斥和窗口复用。`--cli status` 的 `window` 反映实际窗口状态。`--cli open bubble` 和 `cueframe_open` 的 `view=bubble` 共用找回逻辑。重复打开时，保留已选画面与笔迹，录制中只找回工具条。未确认可见之前不要回报打开成功。`src/controls.cpp` 给 CLI 和 MCP 共用。管理接口只处理用户授权的内容。历史页与 CLI、MCP 共用清理清单和文件版本校验。桌面批量清理只覆盖所有未固定项，不受列表分页影响，保留草稿、固定项和未登记的旧素材。缩略图只按需读取本机文件，及时释放媒体句柄。
 - 截图模式在选区内部双击、Enter 和相机共用同一完成流程。录屏双击准备区开始，停止时等 MP4 封装完成。`src/studio.cpp` 先按保留期保存，再由 `src/clipboard.cpp` 复制。普通完成不弹出预览或保存确认，不向会话传递素材。历史里的“复制”同样不写入路径文本。仅显式“加入当前对话”可交付草稿。
 - `src/recorder.cpp` 统一时间线，`src/audio.cpp` 负责 WASAPI 和试听，`src/media.cpp` 负责 Media Foundation，`src/window_capture.cpp` 只采目标窗口。`src/region_capture.cpp` 只在固定区域的录制流里过滤 CueFrame 自己的工具。禁止在产品窗口设置全局捕获排除，远程用户会看不见仍可点击的控件。
@@ -23,7 +25,7 @@
 
 ## 参考画板
 
-- 画板复用 Studio，保持气泡尺寸和普通采集流程。首页、历史、预览与 `cueframe_open` 的 `view=board` 进入同一工作区。只有从展开的画板发起的采集才自动回到这张画板。正在加入的素材、未保存内容和原有对话草稿都要保护。
+- 画板有独立窗口，保持气泡尺寸和普通采集流程。气泡、历史、预览与 `cueframe_open` 的 `view=board` 进入同一工作区。只有从画板内部发起的采集才隐藏画板并自动回填。普通采集保留可见画板。正在加入的素材、未保存内容和原有对话草稿都要保护。
 - `board/` 的桌面交互通过 CMake 生成的 RCDATA 编入两个宿主。只在首次打开画板时加载，内嵌助手面板不接触素材或本机文件桥。改动后须重新构建。来源导入、文档、片段、网络、可选组件分别由 `src/board_*.cpp` 承担。
 - 内部帧号从 1 开始，选段包含两端。右键单项操作绑定被点击的素材。索引和定位完成前不能展示片段的原片起始画面。保存会打包整条原片，复制片段或导出片段只包含指定范围。只读兼容导入不自动写回、不自动跟随外部路径，重开链接卡片不联网。
 - 在 `-Checks` 构建后，依次运行 `python -B -X utf8 tests/board_ui.py`、`tests/board_host.py`、`tests/board_media.py`、`tests/board_storage.py`、`tests/board_pur.py`，以及 `build/Release/CueFrameLinkChecks.exe`、`build/Release/CueFrameChecks.exe --board-tools offline`。真实下载测试为单独的 `--board-tools video`、`--board-tools links`、`--board-tools public`。实测画板和图像留在 `build/Release/check/board-host`，不随安装包分发。
@@ -31,7 +33,7 @@
 ## 在线更新和发布
 
 - 本地渠道只在显式启用的 Windows 账户生效。验收新版本后，在隔离树运行 `pwsh -File tools/prepare-release.ps1`，确认发布回执和实际版本。不要自动启用其他机器或把渠道开关、候选清单和 ZIP 提交到仓库。应用只读固定目录，点击后重新校验来源、版本、大小和哈希，复用正式版的解包、忙碌保护和单实例接管。用 `tests/local_channel.ps1`、`tests/updates.py`、`--web` 和 `tests/ui.py` 验证。
-- `src/update_network.cpp` 只读 EmberVers/CueFrame 的最新正式版。点击更新时再次核对版本。禁止从 WebView、命令行或设置接收下载地址、安装路径、校验值或脚本。自动检查默认每天一次，禁止静默安装。
+- `src/update_network.cpp` 只读 EmberVers/CueFrame 的最新正式版。点击更新时再次核对版本。禁止从 WebView、命令行或设置接收下载地址、安装路径、校验值或脚本。应用内的自动检查默认每天一次，下载按钮由用户点击触发。此设置仅控制应用自身的在线检查和下载，不影响助手按本项目授权直接安装新版。
 - `src/update.cpp` 与 `tools/package.ps1` 共用 `tools/package-files.txt`，校验 ZIP 与文件后分目录保存，窗口 ready 后才切换入口。旧版用已知清单解压，变更便携包文件集合前先考虑升级兼容。禁止覆盖源码、便携根目录、Codex 缓存或中断 stdio。更新时 `src/studio_updates.cpp` 在点击和下载完成时都要核对采集、试听、草稿和对话状态。
 - `pwsh -File tools/prepare-release.ps1` 在本地构建和验证，不发版。发布要先明确获准，再在已验收的 `Dev` 上手动运行 `.github/workflows/release.yml`，核对最终分支、标签、Release、匿名下载与 `python tests/updates.py --online --require-current`。若流程中断，核实草稿和提交后用相同版本重试。不要重写已发布的标签。
 
@@ -62,4 +64,4 @@ node tools/sync-gate.mjs "$env:GATE_ROOT"
 - 依次运行 `python tests/instances.py` 和 `python tests/control.py`。这两个测试在专用窗口类和隔离目录里验证并发启动、升级、会话转交、CLI/MCP 读写及清理。不允许用用户的真实历史和偏好做写入验收。
 - `python tests/ui.py` 跑组件交互，`python tests/panel.py` 在模拟宿主里交错投递两份素材。两者都不能替代 Codex 主客户端草稿实测。
 - 使用单独的 CODEX_HOME 指向 `build/profile`，执行 `tools/install.ps1 -NoShortcut`，再运行 `python tests/app_server.py`，核对真实 Codex 本地 app-server 的工具、面板资源和调用。不要发出用户消息。
-- `tools/package.ps1` 只打包允许分发的运行文件。安装后逐文件核对本机插件缓存，复核开始菜单目标。不要提交机器状态、录制素材或构建输出。
+- `tools/package.ps1` 只打包允许分发的运行文件。安装后逐文件核对独立安装目录，复核开始菜单目标和气泡状态。单独验证插件时检查测试配置下的插件缓存。不要提交机器状态、录制素材或构建输出。

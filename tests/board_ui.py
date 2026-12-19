@@ -94,10 +94,10 @@ def bootstrap(browser, dpi=1):
         addEventListener:(type,cb)=>{if(type==='message')listeners.push(cb)},
         postMessage:m=>{
           events.push(structuredClone(m));
-          if(m.action==='ready') recv({event:'init',settings:{},devices:[],version:'0.6.0',link:'',mode:'home'});
+          if(m.action==='ready') recv({event:'init',surface:'board',settings:{},devices:[],link:'',mode:'home'});
+          if(m.action==='maximize')recv({event:'board',what:'maximize',value:window.zoomed=!window.zoomed});
           if(m.action!=='board')return;
           const done=value=>queueMicrotask(()=>recv({event:'board',what:'result',id:m.id,value}));
-          if(m.op==='show')recv({event:'board',what:'show',intent:{}});
           if(m.op==='hide')recv({event:'board',what:'hide'});
           if(m.op==='screen')recv({event:'board',what:'screen',value:m.value});
           if(m.op==='restore')done({doc:{nodes:[]},tools:{video:true,links:true}});
@@ -128,8 +128,9 @@ def bootstrap(browser, dpi=1):
       const boardCSS='''+json.dumps((root/'board'/'board.css').read_text('utf-8'))+';\n'+
       '\n'.join((root/'board'/f'{name}.js').read_text('utf-8') for name in SCRIPTS)+
       '\nwindow.test={state,players,metadata,get,select,fit,draw,seek,infoOf,playGroup,addAssets,addLinks,photo,makeNode,mark,extract,arrange,stepEdit,members,following,edit,firstOf,rangeOf,frameAt,updateVisibility,ui};}')
-    p.locator('#boardBtn').click()
+    p.evaluate('for (let i=0;i<2;++i) recv({event:"board",what:"show",intent:{}})')
     wait(p, 'test.state.initialized')
+    assert p.evaluate("historyMessages.filter(m=>m.op==='restore').length===1")
     return p, errors
 
 
@@ -140,6 +141,14 @@ def shot(p,name):
 
 def quick(p):
     shot(p,'empty')
+    assert not p.get_by_role('button',name='返回 CueFrame').count()
+    p.get_by_role('button',name='最大化画板').click()
+    p.get_by_role('button',name='还原画板').click()
+    assert p.evaluate("historyMessages.filter(m=>m.action==='maximize').length===2&&!window.zoomed")
+    p.get_by_role('button',name='全屏',exact=True).click()
+    assert p.locator('.cf-head').is_hidden()
+    p.get_by_role('button',name='退出全屏').click()
+    assert p.locator('.cf-head').is_visible()
     p.mouse.move(214,325)
     p.mouse.wheel(0,-100)
     wait(p,"test.ui.zoomLabel.textContent==='112.5%'")
@@ -617,9 +626,9 @@ def shared_regions(browser):
         move(p,head.first,36,16)
         changed=p.evaluate('test.state.nodes.map(n=>n.x)')
         assert [round(x-y,2) for x,y in zip(changed,original)]==[36,36,36,36,0]
-        p.evaluate('recv({event:"compact",value:true})')
+        p.get_by_role('button',name='关闭画板').click()
         wait(p,"test.players.get('v').video.paused&&[...test.players.values()].every(x=>!x.visible&&x.play)")
-        p.evaluate('recv({event:"compact",value:false})')
+        p.evaluate('recv({event:"board",what:"show",intent:{}})')
         wait(p,"!test.players.get('v').video.paused&&[...test.players.values()].every(x=>x.visible&&x.play)")
         kb('Space')
         wait(p,"test.players.get('v').video.paused&&!test.players.get('g').preview")
@@ -630,7 +639,7 @@ def shared_regions(browser):
         assert not errors,errors
     finally:
         p.close()
-    print('Overlapping comments: unique followers, partial overlap, shared play, compact suspension, undo and non-destructive delete passed.')
+    print('Overlapping comments: unique followers, partial overlap, shared play, close and reopen, undo and non-destructive delete passed.')
 
 
 if __name__=='__main__':

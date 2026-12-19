@@ -364,7 +364,8 @@ json dispatchCLI(const vector<string>& a) {
     if (a.empty() || a[0] == "help" || a[0] == "--help")
         return {{"version", CUEFRAME_VERSION},
                 {"commands",
-                 {"install", "mcp-config", "status", "open [window|bubble|board]", "update check", "hotkeys list", "hotkeys set ACTION Ctrl+Alt+J",
+                 {"install", "mcp-config", "status", "open [bubble|settings|history|board|window]", "update check",
+                  "hotkeys list", "hotkeys set ACTION Ctrl+Alt+J",
                   "hotkeys clear ACTION", "settings get", "settings set KEY VALUE",
                   "history list [--limit N] [--offset N]", "history pin NAME", "history unpin NAME",
                   "history delete NAME [--include-pinned] [--apply TOKEN]",
@@ -376,7 +377,7 @@ json dispatchCLI(const vector<string>& a) {
     if (a == vector<string>{"mcp-config"})
         return mcpConfig(executable());
     if (a[0] == "open" && a.size() <= 2)
-        return openLauncher(a.size() == 1 ? "window" : a.back());
+        return openLauncher(a.size() == 1 ? "bubble" : a.back());
     if (a == vector<string>{"update", "check"})
         return updates::checkLatest();
     if (a == vector<string>{"status"} || a == vector<string>{"settings", "get"})

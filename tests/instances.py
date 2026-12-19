@@ -1,5 +1,5 @@
 """Use only isolated, hidden CueFrameChecks windows. No real windows or files."""
-import json, subprocess, time, uuid
+import ctypes, json, subprocess, time, uuid
 from pathlib import Path
 binary = Path(__file__).resolve().parents[1]/"build/Release/CueFrameChecks.exe"
 group = uuid.uuid4().hex
@@ -39,11 +39,29 @@ def single():
     assert state(live[0])["state"] == "owner"
     return live[0]
 
+def request_tool(owner, route):
+    # Exercise the handoff while the synthetic owner is waiting for its WebView.
+    # Never send to other copies or a real CueFrame window.
+    user = ctypes.windll.user32
+    user.FindWindowW.restype = ctypes.c_void_p
+    hwnd = ctypes.c_void_p(user.FindWindowW("CueFrame.Test.Window.1", "Test"))
+    pid = ctypes.c_ulong()
+    assert hwnd and user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)) and pid.value == owner.pid
+    class Packet(ctypes.Structure):
+        _fields_ = [("type", ctypes.c_size_t), ("size", ctypes.c_ulong), ("data", ctypes.c_wchar_p)]
+    msg = Packet(0x43465533, len(route.encode("utf-16-le")), route)
+    result = ctypes.c_size_t()
+    assert user.SendMessageTimeoutW(hwnd, 0x004a, 0, ctypes.byref(msg), 2, 2000, ctypes.byref(result))
+    return bool(result.value)
+
 try:
     burst = [run(4) for _ in range(7)]
     wait(lambda: sum(p.poll() == 0 for p in burst) == 6)
     owner = single()
     assert sum(state(p)["state"] == "owner" for p in burst) == 1
+    assert not request_tool(owner, "@unknown")
+    assert request_tool(owner, "@settings")
+    assert not request_tool(owner, "@history")  # earlier request still pending
     a,b = ticket(),ticket()
     assert run(4,a).wait(timeout=5)==0
     wait(lambda: state(owner).get("ticket")==a)
@@ -57,6 +75,7 @@ try:
     upgraded = run(5,draft=True)
     wait(lambda: owner.poll()==0 and state(upgraded).get("draft"))
     assert single()==upgraded
+    assert not request_tool(upgraded, "@history")  # cannot displace a draft
     busy=ticket()
     assert run(5,busy).wait(timeout=5)==0
     assert json.loads((handoff/f"{busy}.json").read_text())["state"]=="busy"
@@ -71,6 +90,7 @@ try:
     (out/"save").touch()
     wait(lambda: upgraded.poll()==0 and state(next_owner).get("version")==6)
     assert single()==next_owner
+    assert request_tool(next_owner, "@history")
     stranger=run(7,'uninvited')
     assert stranger.wait(timeout=6)==0 and single()==next_owner
     failed=run(7,'start-failed')
@@ -80,6 +100,8 @@ try:
     current=run(7,'upgrade')
     wait(lambda: next_owner.poll()==0 and state(current).get('version')==7)
     assert single()==current
+    assert request_tool(current, "@board")
+    print("Single-instance tools: settings, local media, board, pending handoff and draft guards passed.")
     print('Update handoff rejected unknown and busy candidates, survived failed startup, then transferred ownership.')
     assert [p.read_bytes() for p in (out/"data/Clips").glob("*.png")]==[b"synthetic draft"]
     print("7 concurrent starts -> 1 owner; two panel handoffs, downgrade refusal, legacy shortcut, upgrade, busy and draft preservation passed")

@@ -22,8 +22,8 @@
   <symbol id="cf-speaker" viewBox="0 0 16 16"><path d="M7.5 2 4 5.5H1.5v5H4L7.5 14zM10 5.5q2.5 2.5 0 5M12 3.5Q17 8 12 12.5"/></symbol>
   <symbol id="cf-mute" viewBox="0 0 16 16"><path d="M7.5 2 4 5.5H1.5v5H4L7.5 14zM10.5 6l4 4m-4 0 4-4"/></symbol>
 </svg>
-<div id="bubble" hidden><div id="drag" aria-label="拖动 CueFrame"></div></div>
-<main id="studio">
+<div id="bubble" hidden><div id="drag" role="status" aria-label="拖动 CueFrame"></div></div>
+<main id="studio" hidden>
   <header id="titlebar">
     <span id="backBtn"></span>
     <svg class="logo" aria-hidden="true"><use href="#cf-mark"/></svg>
@@ -88,17 +88,15 @@
     </div>
   </section>
   <section id="prefs" hidden>
-    <div id="prefTabs"></div>
+    <nav id="prefTabs" aria-label="设置分类"></nav>
     <div id="audioTab" class="pane">
       <div class="properties">
-        <h2 class="section-title" data-icon="wave">麦克风<div class="spacer"></div><span id="refresh"></span></h2>
-        <div class="setting"><div>输入设备</div><div id="deviceSlot" class="value"></div></div>
+        <div class="setting"><div>输入设备</div><div class="value"><div id="deviceSlot"></div><span id="refresh"></span></div></div>
         <div class="setting"><div>增益</div><div id="gainSlot" class="value"></div></div>
         <div class="setting"><label for="enhance">人声增强</label><div class="value channel"><span id="enhance"></span></div></div>
         <div class="inset"><span id="permission" hidden></span></div>
       </div>
       <div class="properties">
-        <h2 class="section-title" data-icon="slider">系统声音</h2>
         <div class="setting"><div>音量</div><div id="systemVolumeSlot" class="value"></div></div>
       </div>
     </div>
@@ -109,9 +107,12 @@
         <div class="setting"><label for="follow">跟随选中窗口</label><div class="value channel"><span id="follow"></span></div></div>
         <div class="setting"><label for="cursor">录制鼠标指针</label><div class="value channel"><span id="cursor"></span></div></div>
       </div>
+    </div>
+    <div id="storageTab" class="pane" hidden>
       <div class="properties">
         <h2 class="section-title" data-icon="folder">本地素材</h2>
         <div class="setting"><div>自动清理</div><div id="daysSlot" class="value"></div></div>
+        <div class="setting"><div>素材管理</div><div class="value"><span id="openLibrary"></span></div></div>
       </div>
     </div>
     <div id="updateTab" class="pane" hidden>

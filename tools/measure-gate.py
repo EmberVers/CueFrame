@@ -61,8 +61,10 @@ with sync_playwright() as pw:
         document.body.classList.add('mini');
         document.querySelector('#bubble').hidden=false;
         const box=document.querySelector('#bubble [role=toolbar]').getBoundingClientRect();
-        values.bubbleWidth=box.width;
-        values.bubbleHeight=box.height;
+        // The WebView reports integer CSS pixels to the native host. Round
+        // outwards once, including the trailing half-pixel of a Gate border.
+        values.bubbleWidth=Math.ceil(box.width);
+        values.bubbleHeight=Math.ceil(box.height);
         return values;
     }""", {"metrics": data["metrics"], "colors": data.get("colors")})
     browser.close()

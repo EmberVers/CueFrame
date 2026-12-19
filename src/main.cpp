@@ -26,11 +26,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         return cf::cli(parts);
     }
     auto ticket = cf::utf8(arg(2));
-    cf::fs::path board;
-    if (mode == L"--board")
-        board = arg(2).empty() ? cf::fs::path(L"@board") : cf::fs::path(arg(2));
+    cf::fs::path target;
+    if (mode == L"--settings" || mode == L"--history")
+        target = mode == L"--settings" ? L"@settings" : L"@history";
+    else if (mode == L"--board")
+        target = arg(2).empty() ? cf::fs::path(L"@board") : cf::fs::path(arg(2));
     else if (auto ext = cf::board::extension(mode); ext == ".frameref" || ext == ".pur")
-        board = mode;
+        target = mode;
     LocalFree(args);
     if (mode == L"--mcp")
         return cf::serve();
@@ -41,7 +43,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         cf::Studio window;
         return window.run(mode == L"--panel" && cf::validToken(ticket) ? ticket : "",
                           mode == L"--bubble" || mode == L"--upgrade-bubble",
-                          mode == L"--upgrade" || mode == L"--upgrade-bubble", board);
+                          mode == L"--upgrade" || mode == L"--upgrade-bubble", target);
     } catch (const std::exception& e) {
         MessageBoxW(nullptr, cf::wide(e.what()).c_str(), L"CueFrame", MB_ICONERROR);
         return 1;

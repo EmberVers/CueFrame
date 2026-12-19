@@ -18,14 +18,15 @@ report = out.parent / 'board-web.json'
 def clean_profile():
     profile = out / 'profile'
     assert profile.resolve().parent == out.resolve() and not profile.is_symlink()
-    for _ in range(10):
-        if not profile.exists():
-            return
+    # Multiple WebViews release their shared profile asynchronously on quit.
+    deadline = time.monotonic() + 20
+    while profile.exists():
         try:
             shutil.rmtree(profile)
         except OSError:
+            if time.monotonic() >= deadline:
+                raise
             time.sleep(.4)
-    assert not profile.exists()
 
 
 def run(*args, timeout=45):
@@ -67,7 +68,7 @@ def test():
     stream=json.loads(run('ffprobe','-v','error','-show_streams','-of','json','taken.mp4'))['streams']
     assert [int(s['nb_frames']) for s in stream if s['codec_type']=='video']==[42]
     assert any(s['codec_type']=='audio' and abs(float(s['duration'])-1.75)<.05 for s in stream)
-    assert doc['multi']==5
+    assert doc['multi']==5 and doc['independent'] is True
     streams=json.loads(run('ffprobe','-v','error','-show_streams','-of','json','片段导出.mp4'))['streams']
     assert [int(s['nb_frames']) for s in streams if s['codec_type']=='video']==[42]
     assert any(s['codec_type']=='audio' and abs(float(s['duration'])-1.75)<.05 for s in streams)
@@ -85,8 +86,8 @@ def test():
             for index in range(3):
                 dominant=sum(count for count,c in bars if c[index]>225 and sum(c)-c[index]<110)
                 assert dominant>3200, (name,index,dominant,'video color bars missing')
-    print('Board desktop passed: launcher, history, still, GIF, 24-65 (42 frames + audio), private clipboard, save and reopen, capture return, bubble, draft.')
     clean_profile()
+    print('Board desktop passed: resident bubble, concurrent board, settings and history, still, GIF, 24-65 (42 frames + audio), private clipboard, save and reopen, capture return, bubble, draft.')
 
 
 if __name__=='__main__':

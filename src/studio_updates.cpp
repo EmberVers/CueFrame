@@ -79,21 +79,15 @@ void Studio::pollUpdates() {
         requestUpdate(false);
 }
 bool Studio::safeToRestart() const {
-    return webReady && canSwitch() && !desk.busy() && !desk.dirty && !observer && !result &&
+    return webReady && canSwitch() && !protectTool() && !desk.busy() && !desk.dirty && !observer && !result &&
            (ticket.empty() || draftDone);
 }
 void Studio::updateError(const string& reason) {
     update.phase = "failed";
     update.error = reason;
     notifyUpdate();
-    if (compact && !overlay && !closing && !update.available.empty()) {
-        RECT strip{};
-        if (GetWindowRect(hwnd, &strip)) {
-            bubbleTip.attach(hwnd);
-            bubbleTip.show(wide(reason), strip, strip.left + width(strip) / 2);
-            SetTimer(hwnd, updateHintTimer, 3500, nullptr);
-        }
-    }
+    if (!overlay && !closing && !update.available.empty())
+        hint(reason);
 }
 void Studio::requestUpdate(bool install) {
     if (closing || update.working() || (install && update.available.empty()))
@@ -112,16 +106,15 @@ void Studio::requestUpdate(bool install) {
     update.phase = install ? "fetching" : "checking";
     notifyUpdate();
     try {
-        updateWorker = std::jthread([this, install, expected = update.available, local = update.local](std::stop_token stop) {
+        updateWorker = std::jthread([this, install, expected = update.available,
+                                     local = update.local](std::stop_token stop) {
             json result{{"event", "updateTask"}};
             try {
                 // Re-check on click. A withdrawn or superseded offer must not be installed.
                 const bool fromDisk = install && !local.version.empty();
                 auto latest = fromDisk ? local : updates::latest(stop);
                 if (install && latest.version == expected) {
-                    auto progress = [this](int percent) {
-                        post({{"event", "updateTask"}, {"progress", percent}});
-                    };
+                    auto progress = [this](int percent) { post({{"event", "updateTask"}, {"progress", percent}}); };
                     auto zip = fromDisk ? updates::localPackage(latest) : updates::package(latest, stop, progress);
                     if (stop.stop_requested())
                         return;
@@ -196,7 +189,7 @@ void Studio::receiveUpdate(const json& event) {
     try {
         // Keep the old UI alive until the child has initialized its runtime,
         // acquired the normal instance gate and requested a matching handoff.
-        updateProcess = updates::start(wide(event.at("staged").get<string>()), compact);
+        updateProcess = updates::start(wide(event.at("staged").get<string>()), true);
         updateDeadline = GetTickCount64() + 15000;
     } catch (const std::exception&) {
         updateError("新版无法启动，已保留当前版本");

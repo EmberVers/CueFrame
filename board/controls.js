@@ -40,6 +40,7 @@ async function textDialog(title, label, value='', multiline=false, placeholder='
   input.addEventListener('keydown',e=>{
     if (e.key==='Enter' && !e.isComposing && (!multiline||e.ctrlKey)) {
       e.preventDefault();e.stopPropagation();
+      field.commitEdit();
       field.closest('dialog')?.close('apply');
     }
   },true);
@@ -250,7 +251,6 @@ function setupShell() {
   const style=el('style');style.textContent=boardCSS;document.head.append(style);
   const a=action;
   const head=el('div','cf-head');
-  const back=a('返回 CueFrame','back','',()=>{ flushDraft();post('hide'); });
   const brand=el('div','cf-brand');brand.innerHTML=glyph('cf-mark');
   const title=el('button','cf-title');
   title.type='button';title.setAttribute('aria-haspopup','menu');
@@ -272,8 +272,13 @@ function setupShell() {
   const prefs=a('画板选项','variables','',preferences);
   const guide=a('快捷键','shortcuts','F1',help);guide.classList.add('cf-help');
   const full=a('全屏','fit','F11',()=>toggleScreen());
-  const mini=a('收起为气泡','minus','',()=>{flushDraft();native.postMessage({action:'minimize'});});
-  head.append(back,brand,title,ui.save,undoGroup,handle,captureGroup,divider(),prefs,guide,ui.top,full,mini);
+  const resize=()=>native.postMessage({action:'maximize'});
+  ui.maximize=a('最大化画板','shape','',resize);
+  ui.restore=a('还原画板','restore','',resize);
+  ui.restore.hidden=true;
+  const close=a('关闭画板','close','',()=>{flushDraft();post('hide');});
+  head.append(brand,title,ui.save,undoGroup,handle,captureGroup,divider(),prefs,guide,ui.top,full,
+    divider(),ui.maximize,ui.restore,close);
   ui.outline=el('div','cf-outline'); addHandles(ui.outline,true);
   ui.marquee=el('div','cf-marquee');
   adorn.append(ui.outline,ui.marquee);

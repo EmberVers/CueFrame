@@ -18,7 +18,7 @@ if(esbuild.version!=='0.27.3') throw Error('Use esbuild@0.27.3 in .deps/gate-bui
 const digest = x => createHash('sha256').update(x).digest('hex')
 const read = file => fs.readFileSync(path.join(gate,file),'utf8')
 const write = (file,data) => fs.writeFileSync(path.join(root,file),data)
-const components = ['Button','ToolBar','SegmentedControl','Switch','Checkbox','ComboBox','Slider',
+const components = ['Button','TreeView','ToolBar','SegmentedControl','Switch','Checkbox','ComboBox','Slider',
   'ShortcutInput','Dialog','Toast','Tooltip','bindTooltip','hintOverflow','icon','iconNames','Popover','tokenPixels',
   'TextInput','NumberInput','SearchInput','Menu','ColorPicker','createCanvasView']
 const brand = 'assets/brand/gate-mark.svg'

@@ -4,6 +4,7 @@
 #include "update.h"
 #include "board_jobs.h"
 #include <WebView2.h>
+#include <dcomp.h>
 #include <wrl/event.h>
 namespace cf {
 class Studio {
@@ -16,7 +17,7 @@ class Studio {
     static constexpr UINT exitNow = WM_APP + 28;
     static constexpr UINT trayMessage = WM_APP + 36, trayTimer = 6;
     bool trayActive = false, trayV4 = false, quitPending = false;
-    enum class TrayChoice : UINT { toggle = 1, quit, observe };
+    enum class TrayChoice : UINT { focus = 1, quit, observe, history, settings, board };
     UINT taskbarCreated = 0;
     void installTray();
     void removeTray();
@@ -24,19 +25,66 @@ class Studio {
     void trayChoice(TrayChoice choice);
     void quitFromTray();
     bool canQuitFromTray() const;
+    void bubbleMenu();
     void trayAction(WPARAM wp, LPARAM lp);
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2> web;
+    // The singleton and tray endpoint are always the bubble. Each tool owns
+    // a separate unowned HWND. Windowed tools share one browser environment.
+    ComPtr<ICoreWebView2Environment> environment;
+    ComPtr<ICoreWebView2CompositionController> composition;
+    ComPtr<IDCompositionDevice> compositor;
+    ComPtr<IDCompositionTarget> target;
+    ComPtr<IDCompositionVisual> visual;
+    bool tracking = false;
+    HRESULT attachBubble(ICoreWebView2CompositionController*);
+    bool bubbleInput(UINT, WPARAM, LPARAM);
+    void raiseBubble();
+    void hint(const string& text);
+    struct ToolWindow {
+        Studio* host;
+        const char* role;
+        HWND hwnd = nullptr;
+        ComPtr<ICoreWebView2Controller> controller;
+        ComPtr<ICoreWebView2> web;
+        bool ready = false, wanted = false, fullscreen = false, maximized = false;
+        RECT beforeFullscreen{};
+        json intent = json::object();
+        bool visible() const;
+    } prefs{this, "settings"}, library{this, "history"}, canvas{this, "board"};
+    static LRESULT CALLBACK toolDispatch(HWND, UINT, WPARAM, LPARAM);
+    LRESULT toolMessage(ToolWindow&, UINT, WPARAM, LPARAM);
+    bool ensureTool(ToolWindow&);
+    void toolReady(ToolWindow&);
+    void presentTool(ToolWindow&);
+    void concealTool(ToolWindow&);
+    void closeTool(ToolWindow&);
+    void fitTool(ToolWindow&);
+    void fitToolVideo(ToolWindow&, bool);
+    void disposeTool(ToolWindow&);
+    void rememberTool(ToolWindow&);
+    void openSettings(const json& intent = json::object());
+    void openLibrary(bool resume = false);
+    void openRequested();
+    void initialize(ICoreWebView2*, const char* role, const string& mode = "home");
+    void receiveWeb(ToolWindow*, const json&, ICoreWebView2WebMessageReceivedEventArgs*);
+    void sendBoard(const json& j);
+    static void deliver(ICoreWebView2*, const json&);
+    bool protectTool() const;
+    void restoreCaptureTools();
+    void suspendCaptureTools();
+    bool selectionOpenedLibrary = false;
+    json pendingPreview;
     string ticket, mode = "home", readyName;
     Tick waitingSince = 0;
     Bindings bindings = getBindings();
     bool owned[2] = {};
     bool testing = false, confirming = false, closing = false;
     Settings config;
-    bool compact = false, initial = true, waitingAck = false, draftDone = false, webReady = false;
-    RECT expanded{}, beforeFullscreen{};
+    std::optional<Settings> launchConfig;
+    bool waitingAck = false, draftDone = false, webReady = false;
+    RECT launchArea{};
     std::optional<POINT> bubbleAnchor;
-    bool fullscreen = false, requestBubble = false, reopening = false;
     std::optional<CaptureType> captureFonts;
     std::unique_ptr<Overlay> overlay;
     std::unique_ptr<Overlay> observer;
@@ -57,7 +105,6 @@ class Studio {
     std::deque<json> inbox;
     struct BoardView {
         bool active = false, loading = false, mounted = false, top = false, capture = false, dirty = false;
-        RECT previous{}, bounds{};
         int captureId = 0;
         size_t networkJobs = 0;
         fs::path file, requested;
@@ -103,16 +150,14 @@ class Studio {
     bool safeToRestart() const;
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     LRESULT handle(UINT msg, WPARAM wp, LPARAM lp);
-    HRESULT attach(ICoreWebView2Controller* instance);
+    HRESULT attach(ICoreWebView2Controller* instance, ToolWindow* tool = nullptr);
     void error(const string& reason);
     void setupFailure(const string& error);
     void receive(const json& j);
     bool canSwitch() const;
     bool activate(const string& id, bool asBubble = false);
-    void revealLauncher(bool asBubble);
     void post(json j);
     void send(const json& j);
-    void collapse(bool asBubble, bool dismiss = false);
     RECT bubbleRect() const;
     void placeBubble();
     void ensureFloating();
@@ -127,10 +172,9 @@ class Studio {
     std::function<void(const string&)> observerNotice;
     std::function<void(Overlay&)> seedPicker;
 #endif
-    void start(bool record);
+    void start(bool record, bool toBoard = false, const Settings* once = nullptr);
     void shutdown();
     void fitFrame();
-    void fitVideo(bool full);
     enum class KeyMode { offline, normal, editing, capturing };
     KeyMode keyMode = KeyMode::offline;
     bool launcher = false;

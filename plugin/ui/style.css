@@ -2,6 +2,9 @@
 html,body{margin:0;min-width:0}
 html{scrollbar-width:thin;color-scheme:dark}
 body{background:var(--panel-bg);user-select:none;overscroll-behavior:none}
+/* DirectComposition preserves these transparent pixels. Only the floating
+   G.A.T.E toolbar paints a rounded edge, even at fractional Windows DPI. */
+html:has(#studio[hidden]),body:has(#studio[hidden]),body.mini{background:transparent;overflow:hidden}
 body::-webkit-scrollbar{width:var(--space)}
 body::-webkit-scrollbar-thumb{background:var(--border);border-radius:var(--control-radius)}
 .definitions{position:absolute;width:0;height:0;overflow:hidden}
@@ -16,6 +19,7 @@ body::-webkit-scrollbar-thumb{background:var(--border);border-radius:var(--contr
   background:var(--nav-glow-static),var(--nav-base);border-block-end:var(--rule-width) solid var(--divider);
   padding-inline:var(--panel-inset) var(--space);touch-action:none}
 #titlebar:has(#backBtn:not([hidden])){padding-inline-start:var(--space)}
+#titlebar:has(#toBoardBtn[hidden]) .divider{display:none}
 #titlebar h1{margin:0 0 0 var(--space);font:var(--font-brand);color:var(--ink-strong);white-space:nowrap;letter-spacing:var(--nav-label-spacing)}
 #session{font:var(--font-key);color:var(--signal);margin-inline-start:var(--space)}
 .divider{height:var(--icon-size);width:var(--rule-width);background:var(--border);margin-inline:var(--space)}
@@ -88,7 +92,21 @@ small,.sample-meta,.meters,#fileInfo{font:var(--font-caption);color:var(--muted)
 .ab{display:grid;grid-template-columns:1fr 1fr}
 .sample-meta{margin-block-start:var(--space)}
 .sample-meta #diagnosis{color:var(--ink-subtle)}
-#prefTabs{padding:var(--gap) var(--panel-inset);border-block-end:var(--rule-width) solid var(--divider)}
+body[data-surface=settings] #studio{display:flex;flex-direction:column;height:100dvh;max-width:none}
+#prefs{display:flex;min-height:0;flex:1}
+#prefTabs{display:flex;flex:none;min-height:0;width:clamp(calc(4 * var(--gate-g)),23vw,calc(6 * var(--gate-g)));
+  border-inline-end:var(--rule-width) solid var(--divider)}
+.pane{min-width:0;flex:1;overflow:auto;scrollbar-width:thin}
+#audioTab :is(#micRow,#systemRow){background:var(--surface-hover-related)}
+#audioTab :is(#micRow,#systemRow)>label{font:var(--font-title);color:var(--ink-strong)}
+#audioTab :is(#micRow,#systemRow) .value{border-inline-start:0}
+#audioTab #micInfo:not(.missing),#audioTab #systemInfo{display:none}
+#deviceSlot{flex:1;min-width:0}
+#deviceSlot+#refresh{flex:none}
+@media(max-width:499px){
+  #prefs{flex-direction:column}
+  #prefTabs{width:auto;padding:var(--gap);border-inline-end:0;border-bottom:var(--rule-width) solid var(--divider)}
+}
 .inset:has(#permission:not([hidden])){padding:var(--space) var(--gap)}
 #keyTab .setting{grid-template-columns:minmax(0,1fr) minmax(0,2fr)}
 .conflict{font:var(--font-caption);display:block}
@@ -141,9 +159,6 @@ body:not(.watching) #restoreVideo{display:none}
 .pending-actions{padding-top:var(--panel-inset)}
 #bubble [data-act=video],#bubbleUpdate{color:var(--signal)}
 #bubbleUpdate.fetching{opacity:1;background:linear-gradient(to top,var(--signal-low) var(--downloaded),transparent var(--downloaded))}
-#settingsBtn.has-update{position:relative}
-#settingsBtn.has-update::after{content:'';position:absolute;right:var(--gate-p);top:var(--gate-p);width:var(--space);
-  height:var(--space);border-radius:50%;background:var(--signal)}
 .update-state{display:flex;align-items:center;justify-content:space-between;gap:var(--gap);padding:var(--panel-inset);
   border-bottom:var(--rule-width) solid var(--divider)}
 .update-info{display:grid;gap:var(--space);min-width:0;overflow-wrap:anywhere}
@@ -155,9 +170,17 @@ body:not(.watching) #restoreVideo{display:none}
 #updateTab .setting{grid-template-columns:1fr auto}
 /* Use the full hit target. Spend the remaining space on the floating insets. */
 #bubble{display:grid;place-items:center;grid-template-columns:max-content;justify-content:center;height:100dvh;--toolbar-control-height:var(--field-hit);
-  --toolbar-gap:var(--gate-p);--toolbar-float-inset:var(--gate-p)}
+  --toolbar-gap:var(--gate-p);--toolbar-float-inset:var(--gate-p);--toolbar-float-shadow:none}
 .grip,#drag{width:var(--panel-inset);height:var(--field-height);cursor:move;touch-action:none;display:grid;place-items:center}
-#drag:before{content:'';display:block;width:var(--gap);height:var(--panel-inset);background:radial-gradient(circle,var(--icon-muted) var(--rule-width),transparent var(--rule-width)) center/var(--space) var(--space)}
+#drag:empty:before{content:'';display:block;width:var(--gap);height:var(--panel-inset);background:radial-gradient(circle,var(--icon-muted) var(--rule-width),transparent var(--rule-width)) center/var(--space) var(--space)}
+#drag svg{width:100%;height:auto;color:var(--signal)}
+/* Keep the hit targets fixed. A hover, copy confirmation or update wakes the strip. */
+@media (prefers-reduced-transparency:no-preference) and (forced-colors:none){
+  .mini #bubble:not(:hover):not(:has(:focus-visible,#drag svg,#bubbleUpdate)){
+    animation:cue-idle var(--quick) 3s forwards
+  }
+  @keyframes cue-idle{from{opacity:1}to{opacity:.78}}
+}
 @media(max-width:390px){
   .setting .value,.key-field{padding-inline:var(--gap)}
   .history-thumb{width:calc(2 * var(--field-height))}
@@ -170,8 +193,8 @@ body:not(.watching) #restoreVideo{display:none}
   #titlebar:has(#session:not([hidden])) .logo{display:none}
   #titlebar h1{font:var(--font-title);margin:0}
   .main-action strong{font:var(--font-title)}
-  #keyTab .setting{display:flex;flex-direction:column;align-items:stretch;padding-top:var(--space)}
-  .key-field{border:none}
+  #keyTab .setting{grid-template-columns:minmax(0,2fr) minmax(0,5fr)}
+  .key-field{padding-inline:var(--space)}
   .channel{gap:var(--space)}
   .setting .value{padding-inline:var(--space)}
   .setting>label,.setting>div:first-child{padding-inline:var(--gap) var(--space)}

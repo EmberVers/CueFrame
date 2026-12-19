@@ -75,15 +75,16 @@ const CueView = (() => {
     action('backBtn','返回','back');
     action('historyBtn','本地历史','timecode');
     action('settingsBtn','设置','variables');
-    action('minBtn','收起为气泡','minus').classList.add('native');
+    action('minBtn','关闭窗口','close').classList.add('native');
     const shot=command('截图标注','cf-shot'),video=command('录屏讲解','cf-record');
     shot.dataset.act='shot';video.dataset.act='video';
-    const expand=action('expandBtn','展开面板','fit');
+    const board=action('bubbleBoard','参考画板','layers');
+    const settings=action('bubbleSettings','设置','variables');
     const update=command('更新并重启','download');
     update.id='bubbleUpdate';
     update.onclick=()=>{if(!update.disabled)post('installUpdate')};
-    bubbleHints([video,shot,expand,update],post);
-    const items=[$('drag'),video,shot,null,expand];
+    bubbleHints([shot,video,board,settings,update],post);
+    const items=[$('drag'),shot,video,board,null,settings];
     const toolbar=Gate.ToolBar({label:'CueFrame 气泡',floating:true,items});
     $('bubble').append(toolbar);
     updateBubble=({available,phase,progress,error,local})=>{
@@ -95,7 +96,7 @@ const CueView = (() => {
       update.style.setProperty('--downloaded',(fetching?progress:0)+'%');
       update.classList.toggle('fetching',fetching);
       if(!!available!==update.isConnected){
-        toolbar.setItems(available?[update,...items]:items);
+        toolbar.setItems(available?[...items,update]:items);
         measureBubble(post);
       }
     };
@@ -123,6 +124,19 @@ const CueView = (() => {
     const toast=Gate.Toast({floating:true});
     toast.id='toast';document.body.append(toast);
     return toast;
+  }
+  // The check occupies the grip. Copy feedback never reflows the buttons or
+  // replaces their handlers while the user is starting another capture.
+  let checkTimer;
+  function flashCopy(){
+    const drag=$('drag');
+    clearTimeout(checkTimer);
+    drag.innerHTML=glyph('check');
+    drag.setAttribute('aria-label','已复制');
+    checkTimer=setTimeout(()=>{
+      drag.replaceChildren();
+      drag.setAttribute('aria-label','拖动 CueFrame');
+    },1200);
   }
   function useLocalFonts(){
     if($('fontSheet'))return;
@@ -313,5 +327,5 @@ const CueView = (() => {
     };
   }
   return {setup,place,action,command,textButton,glyph,pinState,contextualTip,versionTip,ask,transport,useLocalFonts,thumbnails,
-    updateBubble:state=>updateBubble(state),measureBubble};
+    updateBubble:state=>updateBubble(state),measureBubble,flashCopy};
 })();

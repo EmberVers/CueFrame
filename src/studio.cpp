@@ -39,12 +39,6 @@ static KeyPeers keyPeers(HWND self) {
     return out;
 }
 static constexpr wchar_t appUrl[] = L"https://studio.cueframe.invalid/Index.html";
-static constexpr DWORD frameStyle = WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX;
-static void makeDark(HWND h) {
-    BOOL yes = TRUE;
-    if (FAILED(DwmSetWindowAttribute(h, 20, &yes, sizeof(yes))))
-        DwmSetWindowAttribute(h, 19, &yes, sizeof(yes));
-}
 static void appendReason(string& reason, const string& extra) {
     if (extra.empty())
         return;
@@ -52,14 +46,36 @@ static void appendReason(string& reason, const string& extra) {
         reason += " · ";
     reason += extra;
 }
+void Studio::deliver(ICoreWebView2* view, const json& j) {
+    if (view)
+        view->PostWebMessageAsJson(wide(j.dump(-1, ' ', false, json::error_handler_t::replace)).c_str());
+}
+void Studio::sendBoard(const json& j) {
+    deliver(canvas.web.Get(), j);
+}
 void Studio::send(const json& j) {
 #ifdef CUEFRAME_CHECKS
     if (sent)
         sent(j);
 #endif
-    if (!web)
-        return;
-    web->PostWebMessageAsJson(wide(j.dump(-1, ' ', false, json::error_handler_t::replace)).c_str());
+    const auto event = j.value("event", "");
+    if (event == "board")
+        return sendBoard(j);
+    if (event == "update" || event == "bindings" || event == "devices" || event == "preferences") {
+        deliver(web.Get(), j);
+        if (prefs.ready)
+            deliver(prefs.web.Get(), j);
+        if ((event == "preferences" || event == "devices") && library.ready)
+            deliver(library.web.Get(), j);
+    } else if (event == "shortcut" || event == "copied") {
+        deliver(web.Get(), j);
+    } else if (event == "days" || event == "audition" || event == "meter" || event == "level") {
+        deliver(prefs.web.Get(), j);
+    } else if (library.ready) {
+        deliver(library.web.Get(), j);
+    } else if (event == "preview") {
+        pendingPreview = j;
+    }
 }
 void Studio::post(json j) {
     std::lock_guard guard(inboxLock);
@@ -67,8 +83,8 @@ void Studio::post(json j) {
     PostMessageW(hwnd, packet, 0, 0);
 }
 void Studio::error(const string& e) {
-    if (web)
-        send({{"event", "error"}, {"error", e}});
+    if (webReady)
+        hint(e);
     else
         MessageBoxW(hwnd, wide(e).c_str(), L"CueFrame", MB_ICONWARNING);
 }
@@ -79,108 +95,6 @@ void Studio::setupFailure(const string& e) {
 void Studio::save() {
     LocalGuard guard(L"Local\\CueFrame.Preferences.1");
     writeFile(data() / L"settings.json", config.serialize().dump(2));
-}
-// A single window alternates between the panel and its floating controls.
-// Never move keyboard focus away from the target of a pending paste.
-RECT Studio::bubbleRect() const {
-    const auto dpi = GetDpiForWindow(hwnd);
-    auto outward = [dpi](double v) { return int(std::ceil(v * dpi / 96.0)); };
-    const int w = outward(max(gate::bubbleWidth, update.width));
-    const int h = outward(gate::bubbleHeight);
-#ifdef CUEFRAME_CHECKS
-    // Non-activating WebView tests stay outside the interactive desktop.
-    if (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE)
-        return rect(expanded.left, expanded.top, w, h);
-#endif
-    const auto wa = workArea(bubbleAnchor ? rect(bubbleAnchor->x, bubbleAnchor->y, 1, 1) : expanded);
-    const int inset = outward(gate::inset);
-    POINT at = bubbleAnchor.value_or(POINT{wa.right - w - inset, wa.bottom - h - inset});
-    return rect(clamp(at.x, wa.left, max(wa.left, wa.right - w)), clamp(at.y, wa.top, max(wa.top, wa.bottom - h)), w,
-                h);
-}
-void Studio::placeBubble() {
-    bubbleTip.hide();
-    const auto dest = bubbleRect();
-    SetWindowPos(hwnd, HWND_TOPMOST, dest.left, dest.top, width(dest), height(dest),
-                 SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
-    fitFrame();
-    ensureFloating();
-}
-void Studio::ensureFloating() {
-    // Shell and WebView transitions may reset the z-order after the size change.
-    // Correct only a demoted bubble. Leave focus and other floating windows alone.
-    if (compact && !overlay && !closing && IsWindowVisible(hwnd) && !IsIconic(hwnd) &&
-        !(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST))
-        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_NOSIZE);
-}
-void Studio::rememberBubble() {
-    if (!compact || overlay || IsIconic(hwnd))
-        return;
-    RECT box{};
-    if (!GetWindowRect(hwnd, &box))
-        return;
-    bubbleAnchor = POINT{box.left, box.top};
-    placeBubble();
-    GetWindowRect(hwnd, &box);
-    bubbleAnchor = POINT{box.left, box.top};
-    try {
-        writeFile(data() / L"bubble.json", json{{"x", box.left}, {"y", box.top}}.dump());
-    } catch (const std::exception&) {
-        // A read-only profile can still remember the position for this run.
-    }
-}
-void Studio::loadBubble() {
-    const auto saved = readJson(data() / L"bubble.json");
-    if (saved.contains("x") && saved.contains("y") && saved.at("x").is_number_integer() &&
-        saved.at("y").is_number_integer()) {
-        auto x = saved.at("x").get<int64_t>(), y = saved.at("y").get<int64_t>();
-        if (x >= -1000000 && x <= 1000000 && y >= -1000000 && y <= 1000000)
-            bubbleAnchor = POINT{LONG(x), LONG(y)};
-    }
-}
-void Studio::collapse(bool asBubble, bool dismiss) {
-    if (closing || (overlay && asBubble))
-        return;
-    if (!webReady) {
-        requestBubble = asBubble;
-        return;
-    }
-    if (IsIconic(hwnd))
-        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-    if (fullscreen)
-        fitVideo(false);
-    if (asBubble) {
-        if (!compact) {
-            if (testing)
-                audition.finish();
-            if (keyMode == KeyMode::editing)
-                routeKeys(KeyMode::normal);
-            quitPending = false;
-            const bool reset = dismiss && !isDraft(current) && !waitingAck && !confirming;
-            if (reset)
-                current.clear();
-            GetWindowRect(hwnd, &expanded);
-            compact = true;
-            send({{"event", "compact"}, {"value", true}, {"reset", reset}});
-            // After capture the hidden window must be shown by SetWindowPos,
-            // so the compositor sees a real show transition.
-            SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP | (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_VISIBLE));
-        }
-        placeBubble();
-        if (controller)
-            controller->put_IsVisible(TRUE);
-    } else if (compact) {
-        bubbleTip.reset();
-        compact = false;
-        SetWindowRgn(hwnd, nullptr, FALSE);
-        SetWindowLongPtrW(hwnd, GWL_STYLE, frameStyle | (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_VISIBLE));
-        SetWindowPos(hwnd, HWND_NOTOPMOST, expanded.left, expanded.top, width(expanded), height(expanded),
-                     SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOACTIVATE);
-        fitFrame();
-        send({{"event", "compact"}, {"value", false}});
-        if (desk.active)
-            boardTop();
-    }
 }
 std::unique_ptr<Overlay> Studio::makeOverlay() {
     // Re-registering the same private font after each picker closed caused
@@ -194,28 +108,62 @@ std::unique_ptr<Overlay> Studio::makeOverlay() {
 #endif
     return picker;
 }
-void Studio::start(bool record) {
-    if (overlay || (observer && observer->selecting()))
-        return;
-    if (waitingAck || isDraft(current))
-        return;
-    if (keyPeers(hwnd).flags & capturing)
-        throw std::runtime_error("请先完成另一窗口中的采集");
-    desk.capture = desk.active && !compact;
-    if (desk.capture)
-        send({{"event", "board"}, {"what", "capturing"}});
+void Studio::suspendCaptureTools() {
     bubbleTip.reset();
-    audition.stop();
-    routeKeys(KeyMode::capturing);
     ShowWindow(hwnd, SW_HIDE);
     if (controller)
         controller->put_IsVisible(FALSE);
+    // An ordinary capture can include a visible board. The explicit
+    // "capture to board" command reveals the workspace behind it instead.
+    for (auto* tool : {&prefs, &library, &canvas}) {
+        if (tool == &canvas && !desk.capture)
+            continue;
+        if (tool->ready && tool->wanted) {
+            deliver(tool->web.Get(), {{"event", "hideTool"}});
+            ShowWindow(tool->hwnd, SW_HIDE);
+            tool->controller->put_IsVisible(FALSE);
+        }
+    }
+}
+void Studio::restoreCaptureTools() {
+    placeBubble();
+    for (auto* tool : {&prefs, &library}) {
+        if (tool->wanted && tool->ready) {
+            tool->controller->put_IsVisible(TRUE);
+            ShowWindow(tool->hwnd, SW_SHOWNOACTIVATE);
+        }
+    }
+}
+void Studio::start(bool record, bool toBoard, const Settings* once) {
+    if (overlay || (observer && observer->selecting()))
+        return;
+    if (waitingAck || isDraft(current) || confirming) {
+        openLibrary(true);
+        return;
+    }
+    if (testing || keyMode == KeyMode::editing) {
+        presentTool(prefs);
+        hint("请先完成试听或快捷键编辑");
+        return;
+    }
+    if (protectTool() || desk.loading) {
+        hint("工具正在加载，请稍后再试");
+        return;
+    }
+    if (keyPeers(hwnd).flags & capturing)
+        throw std::runtime_error("请先完成另一窗口中的采集");
+    desk.capture = toBoard && desk.active;
+    if (desk.capture)
+        send({{"event", "board"}, {"what", "capturing"}});
+    audition.stop();
+    routeKeys(KeyMode::capturing);
+    suspendCaptureTools();
     if (observer)
         observer->showObserver(false);
     try {
         overlay = makeOverlay();
         overlay->excludeObserver(observer.get());
-        overlay->begin(record, config, [this](Result r) {
+        overlay->begin(record, once ? *once : config, [this](Result r) {
             result = std::move(r);
             PostMessageW(hwnd, completed, 0, 0);
         });
@@ -309,6 +257,7 @@ void Studio::display(const fs::path& p, json info) {
     if (!isClip(p) && !isDraft(p))
         throw std::runtime_error("素材不可用，可能已被移动");
     current = p;
+    openLibrary(true);
     json j = clipInfo(p);
     j["event"] = "preview";
     info.erase("file");
@@ -339,62 +288,95 @@ void Studio::completeCopy() {
         }
         KillTimer(hwnd, 3);
         ticket.clear();
+        launchConfig.reset();
         draftDone = false;
         readyName.clear();
         SetWindowTextW(hwnd, L"CueFrame");
+        if (library.ready)
+            deliver(library.web.Get(), {{"event", "detached"}, {"quiet", true}});
     }
-    current.clear();
+    if (!library.wanted)
+        current.clear();
+    ensureFloating();
     send({{"event", "copied"}});
+    send({{"event", "historyChanged"}});
     routeKeys(KeyMode::normal);
-    collapse(true);
 }
 void Studio::endCapture() {
     overlay.reset();
     if (observer)
         observer->showObserver(true);
+    restoreCaptureTools();
     if (std::exchange(desk.capture, false)) {
         returnToBoard();
         return;
     }
-    bool recorded = result && !result->path.empty();
-    if (recorded) {
-        // Move once, before advertising the stable filename to Explorer.
-        auto delivery = saveAndCopy(result->path, false);
-        result->path = std::move(delivery.path);
-        appendReason(result->error, delivery.error);
-        if (result->error.empty()) {
-            result.reset();
-            reopening = requestBubble = false;
+    auto done = std::exchange(result, std::nullopt);
+    if (done && !done->path.empty()) {
+        auto delivery = saveAndCopy(done->path, false);
+        appendReason(done->error, delivery.error);
+        if (done->error.empty()) {
             completeCopy();
             return;
         }
-    }
-    if (!recorded && !reopening && (!result || result->error.empty())) {
+        done->detail["warning"] = done->error;
         routeKeys(KeyMode::normal);
-        result.reset();
-        collapse(true);
+        display(delivery.path, done->detail);
         return;
     }
-    if (recorded || (result && !result->error.empty()))
-        collapse(false);
     routeKeys(KeyMode::normal);
-    if (controller)
-        controller->put_IsVisible(TRUE);
-    ShowWindow(hwnd, SW_SHOW);
-    SetForegroundWindow(hwnd);
-    if (recorded) {
-        // A usable recording has one place for diagnostics, inside the preview.
-        if (!result->error.empty())
-            result->detail["warning"] = result->error;
-        display(result->path, result->detail);
-    } else if (result && !result->error.empty())
-        error(result->error);
-    result.reset();
-    if (std::exchange(reopening, false)) {
-        const bool asBubble = std::exchange(requestBubble, false);
-        if (!recorded && !isDraft(current))
-            revealLauncher(asBubble);
+    if (done && !done->error.empty())
+        error(done->error);
+}
+
+void Studio::initialize(ICoreWebView2* view, const char* role, const string& launch) {
+    json list = json::array();
+    if (view != canvas.web.Get()) {
+        try {
+            list = devices();
+        } catch (...) {
+        }
     }
+    deliver(view, {{"event", "init"},
+                   {"surface", role},
+                   {"settings", config.serialize()},
+                   {"version", CUEFRAME_VERSION},
+                   {"localFonts", fs::is_regular_file(root() / L"ui/fonts/index.css")},
+                   {"devices", list},
+                   {"link", view == prefs.web.Get() || view == canvas.web.Get() ? "" : ticket},
+                   {"mode", launch},
+                   {"launchSettings", launch != "home" && launchConfig ? launchConfig->serialize() : json(nullptr)},
+                   {"keys", shortcuts(bindings)},
+                   {"days", retentionDays()}});
+}
+void Studio::receiveWeb(ToolWindow* tool, const json& j, ICoreWebView2WebMessageReceivedEventArgs* args) {
+    if (closing)
+        return;
+    auto action = j.value("action", "");
+    if (action == "ready" && tool)
+        return toolReady(*tool);
+    if (action == "board") {
+        if (tool == &canvas || j.value("op", "") == "show")
+            boardWebMessage(j, args);
+        return;
+    }
+    if (tool) {
+        HWND h = tool->hwnd;
+        if (action == "drag") {
+            if (!tool->fullscreen) {
+                ReleaseCapture();
+                PostMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION, GetMessagePos());
+            }
+            return;
+        }
+        if (action == "maximize" && tool == &canvas && !tool->fullscreen) {
+            ShowWindow(h, IsZoomed(h) ? SW_RESTORE : SW_MAXIMIZE);
+            return;
+        }
+        if (action == "minimize")
+            return closeTool(*tool);
+    }
+    receive(j);
 }
 void Studio::receive(const json& j) {
     string action = j.value("action", "");
@@ -403,29 +385,53 @@ void Studio::receive(const json& j) {
         return;
     }
     if (!closing && overlay && overlay->parked() && action == "selectionChoice") {
+        if (selectionOpenedLibrary)
+            concealTool(library);
         if (j.value("discard", false))
             overlay->requestClose();
         else {
             try {
                 overlay->resume();
-                reopening = false;
-                requestBubble = false;
-                ShowWindow(hwnd, SW_HIDE);
-                if (controller)
-                    controller->put_IsVisible(FALSE);
+                suspendCaptureTools();
             } catch (const std::exception& e) {
                 overlay->park();
+                placeBubble();
+                openLibrary(true);
                 error(e.what());
                 send({{"event", "selectionPending"}});
             }
         }
         return;
     }
-    if (overlay || closing)
+    if (closing)
         return;
+    const bool mutateHistory = action == "historyPin" || action == "historyDelete" || action == "historyClean";
+    if (mutateHistory && (overlay || !library.wanted || waitingAck || isDraft(current))) {
+        confirming = false;
+        send({{"event", "historyCancelled"}});
+        return;
+    }
+    // A pending delivery protects its particular media, not the unrelated
+    // audio or shortcut controls in the separate settings window.
+    if (waitingAck && (action == "open" || action == "history" || action == "keep" || action == "discard" ||
+                       action == "pin" || action == "deliver"))
+        return;
+    if (overlay) {
+        if (overlay->parked() && (action == "capture" || action == "openSettings"))
+            presentTool(library);
+        return;
+    }
+    if (action == "openSettings")
+        return openSettings(j);
+    if (action == "openHistory")
+        return openLibrary();
+    if (action == "bubbleMenu") {
+        PostMessageW(hwnd, WM_CONTEXTMENU, reinterpret_cast<WPARAM>(hwnd), GetMessagePos());
+        return;
+    }
     if (action == "bubbleSize") {
         int w = j.value("width", 0);
-        if (compact && w >= gate::bubbleWidth && w <= int(gate::bubbleWidth + gate::button + gate::gap) &&
+        if (w >= gate::bubbleWidth && w <= int(gate::bubbleWidth + gate::button + gate::gap) &&
             w != max(gate::bubbleWidth, update.width)) {
             update.width = w;
             placeBubble();
@@ -452,7 +458,7 @@ void Studio::receive(const json& j) {
     if (action == "bubbleTip") {
         KillTimer(hwnd, updateHintTimer);
         bubbleTip.hide();
-        if (!compact || !j.contains("label") || !IsWindowVisible(hwnd) || IsIconic(hwnd))
+        if (!j.contains("label") || !IsWindowVisible(hwnd) || IsIconic(hwnd))
             return;
         auto label = j.at("label").get<string>();
         const auto anchor = j.value("anchor", 0.5);
@@ -468,15 +474,7 @@ void Studio::receive(const json& j) {
     if (action == "fullscreen") {
         const bool value = j.value("value", false);
         if (!value || (current.extension() == L".mp4" && !testing && !confirming))
-            fitVideo(value);
-        return;
-    }
-    if (action == "minimize") {
-        collapse(true);
-        return;
-    }
-    if (action == "compact") {
-        revealLauncher(j.value("value", true));
+            fitToolVideo(library, value);
         return;
     }
     if (action == "quitDecision") {
@@ -485,33 +483,25 @@ void Studio::receive(const json& j) {
             quitFromTray();
         return;
     }
-    if (waitingAck && action != "copy" && action != "drag" && action != "reveal")
-        return;
     if (action == "ready") {
         webReady = true;
-        json list = json::array();
-        try {
-            list = devices();
-        } catch (...) {
-        }
-        send({{"event", "init"},
-              {"settings", config.serialize()},
-              {"version", CUEFRAME_VERSION},
-              {"localFonts", fs::is_regular_file(root() / L"ui/fonts/index.css")},
-              {"devices", list},
-              {"link", ticket},
-              {"mode", initial ? mode : "home"},
-              {"keys", shortcuts(bindings)},
-              {"days", retentionDays()}});
+        initialize(web.Get(), "bubble", mode == "shot" || mode == "video" ? mode : "home");
         initUpdates();
         routeKeys(KeyMode::normal);
-        initial = false;
-        if (std::exchange(requestBubble, false))
-            revealLauncher(true);
-        if (!desk.requested.empty())
-            showBoard();
+        placeBubble();
+        if (library.ready && !ticket.empty()) {
+            initialize(library.web.Get(), "history");
+            if (library.wanted && mode != "history")
+                deliver(library.web.Get(), {{"event", "showTool"}});
+        }
+        if (mode == "settings")
+            openSettings();
+        else if (mode == "history")
+            openLibrary();
+        mode = "home";
+        openRequested();
     } else if (action == "confirming") {
-        confirming = j.value("value", false);
+        confirming = library.wanted && j.value("value", false);
     } else if (action == "listenKeys") {
         routeKeys(j.value("value", false) ? KeyMode::editing : KeyMode::normal);
     } else if (action == "updateKey") {
@@ -528,13 +518,20 @@ void Studio::receive(const json& j) {
         retentionDays(j.at("days").get<int>());
         send({{"event", "days"}, {"value", retentionDays()}});
     } else if (action == "capture") {
-        config = Settings::parse(j.at("settings"));
-        if (ticket.empty())
-            save();
-        start(j.value("video", false));
+        // The always-open bubble can lag a setting change by a posted
+        // message. Capture uses the authoritative native settings.
+        const auto launch = j.value("launch", "");
+        if (!launch.empty() && launch != ticket)
+            return;
+        auto once = std::exchange(launchConfig, std::nullopt);
+        start(j.value("video", false), false, !launch.empty() && once ? &*once : nullptr);
     } else if (action == "save") {
         config = Settings::parse(j.at("settings"));
         save();
+        json prefsChanged{{"event", "preferences"}, {"settings", config.serialize()}, {"days", retentionDays()}};
+        deliver(web.Get(), prefsChanged);
+        if (library.ready)
+            deliver(library.web.Get(), prefsChanged);
     } else if (action == "test") {
         config = Settings::parse(j.at("settings"));
         save();
@@ -561,8 +558,10 @@ void Studio::receive(const json& j) {
     } else if (action == "history") {
         history(j.value("refresh", false) ? "*" : "");
     } else if (action == "historyClean") {
-        if (!std::exchange(confirming, false) || compact || isDraft(current))
+        if (!std::exchange(confirming, false)) {
+            send({{"event", "historyCancelled"}});
             return;
+        }
         json result;
         try {
             result = cleanUnpinned(j.at("token").get<string>());
@@ -584,8 +583,6 @@ void Studio::receive(const json& j) {
         // close event can be delayed while the WebView is being resized.
         if (action == "historyDelete")
             confirming = false;
-        if (isDraft(current))
-            throw std::runtime_error("请先处理当前草稿");
         auto name = j.at("name").get<string>();
         auto file = clips() / wide(name);
         auto edit = action == "historyDelete"   ? SavedAction::erase
@@ -663,12 +660,24 @@ void Studio::shutdown() {
         } catch (...) {
         }
     }
+    disposeTool(canvas);
+    disposeTool(library);
+    disposeTool(prefs);
+    if (composition)
+        composition->put_RootVisualTarget(nullptr);
     if (controller)
         controller->Close();
+    composition.Reset();
+    visual.Reset();
+    target.Reset();
+    compositor.Reset();
+    environment.Reset();
     web.Reset();
     controller.Reset();
 }
-HRESULT Studio::attach(ICoreWebView2Controller* instance) {
+HRESULT Studio::attach(ICoreWebView2Controller* instance, ToolWindow* tool) {
+    auto& controller = tool ? tool->controller : this->controller;
+    auto& web = tool ? tool->web : this->web;
     controller = instance;
     check(controller->get_CoreWebView2(&web), "网页控件不可用");
     ComPtr<ICoreWebView2Settings> prefs;
@@ -696,8 +705,10 @@ HRESULT Studio::attach(ICoreWebView2Controller* instance) {
           "无法预览画板素材");
     ComPtr<ICoreWebView2Controller2> c2;
     if (SUCCEEDED(controller.As(&c2)))
-        c2->put_DefaultBackgroundColor(
-            {255, BYTE((gate::panel >> 16) & 0xff), BYTE((gate::panel >> 8) & 0xff), BYTE(gate::panel & 0xff)});
+        c2->put_DefaultBackgroundColor(tool ? COREWEBVIEW2_COLOR{255, BYTE((gate::panel >> 16) & 0xff),
+                                                                 BYTE((gate::panel >> 8) & 0xff),
+                                                                 BYTE(gate::panel & 0xff)}
+                                            : COREWEBVIEW2_COLOR{});
     EventRegistrationToken reg{};
     web->add_NavigationStarting(
         Callback<ICoreWebView2NavigationStartingEventHandler>([](ICoreWebView2*,
@@ -717,7 +728,8 @@ HRESULT Studio::attach(ICoreWebView2Controller* instance) {
         }).Get(),
         &reg);
     web->add_WebMessageReceived(
-        Callback<ICoreWebView2WebMessageReceivedEventHandler>([this](ICoreWebView2*,
+        Callback<ICoreWebView2WebMessageReceivedEventHandler>([this,
+                                                               tool](ICoreWebView2*,
                                                                      ICoreWebView2WebMessageReceivedEventArgs* args) {
             PWSTR src = nullptr;
             args->get_Source(&src);
@@ -731,18 +743,21 @@ HRESULT Studio::attach(ICoreWebView2Controller* instance) {
                 CoTaskMemFree(content);
                 if (j.is_object())
                     try {
-                        if (j.value("action", "") == "board")
-                            boardWebMessage(j, args);
-                        else
-                            receive(j);
+                        receiveWeb(tool, j, args);
                     } catch (const std::exception& e) {
-                        error(e.what());
+                        if (tool)
+                            deliver(tool->web.Get(), {{"event", "error"}, {"error", e.what()}});
+                        else
+                            error(e.what());
                     }
             }
             return S_OK;
         }).Get(),
         &reg);
-    fitFrame();
+    if (tool)
+        fitTool(*tool);
+    else
+        fitFrame();
     return web->Navigate(appUrl);
 }
 void Studio::launchWeb() {
@@ -756,18 +771,23 @@ void Studio::launchWeb() {
                 setupFailure("无法创建 WebView2 环境。请安装或修复 Microsoft Edge WebView2 Runtime。");
                 return S_OK;
             }
-            return env->CreateCoreWebView2Controller(
-                hwnd, Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-                          [this](HRESULT status, ICoreWebView2Controller* control) {
-                              try {
-                                  check(status, "无法创建 CueFrame 界面");
-                                  check(attach(control), "无法加载 CueFrame 界面");
-                              } catch (const std::exception& e) {
-                                  setupFailure(e.what());
-                              }
-                              return S_OK;
-                          })
-                          .Get());
+            environment = env;
+            ComPtr<ICoreWebView2Environment3> env3;
+            if (FAILED(environment.As(&env3)) ||
+                FAILED(env3->CreateCoreWebView2CompositionController(
+                    hwnd, Callback<ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler>(
+                              [this](HRESULT result, ICoreWebView2CompositionController* control) {
+                                  try {
+                                      check(result, "无法创建 CueFrame 气泡");
+                                      check(attachBubble(control), "无法加载 CueFrame 界面");
+                                  } catch (const std::exception& e) {
+                                      setupFailure(e.what());
+                                  }
+                                  return S_OK;
+                              })
+                              .Get())))
+                setupFailure("无法创建气泡，请更新 Microsoft Edge WebView2 Runtime。");
+            return S_OK;
         }).Get());
     if (FAILED(hr)) {
         if (MessageBoxW(hwnd, L"CueFrame 需要 Microsoft Edge WebView2 Runtime 显示面板。前往微软官方下载页？",
@@ -794,21 +814,36 @@ LRESULT CALLBACK Studio::dispatch(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
 }
 LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
+    if (bubbleInput(msg, wp, lp))
+        return msg == WM_SETCURSOR ? TRUE : 0;
     if (taskbarCreated && msg == taskbarCreated) {
         installTray();
         return 0;
     }
     switch (msg) {
+    case WM_CONTEXTMENU:
+        bubbleMenu();
+        return 0;
+    case WM_MOUSEACTIVATE:
+        return MA_NOACTIVATE;
+    case WM_MOVE:
+        if (controller)
+            controller->NotifyParentWindowPositionChanged();
+        break;
     case trayMessage:
         trayAction(wp, lp);
         return 0;
     case WM_SYSCOMMAND:
         if ((wp & 0xfff0) == SC_MINIMIZE || (wp & 0xfff0) == SC_CLOSE) {
-            collapse(true, (wp & 0xfff0) == SC_CLOSE);
+            placeBubble();
             return 0;
         }
         break;
     case InstanceGate::inspect:
+        if (wp == 2)
+            return InstanceGate::toolState | (prefs.visible() ? InstanceGate::settingsVisible : 0) |
+                   (library.visible() ? InstanceGate::historyVisible : 0) |
+                   (canvas.visible() ? InstanceGate::boardVisible : 0);
         if (wp == 1) {
             if (!observer || !observer->running())
                 return InstanceGate::unknown;
@@ -833,11 +868,11 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (!webReady)
             return InstanceGate::launching;
-        if (testing || confirming || waitingAck || isDraft(current) || keyMode == KeyMode::editing)
+        if (!canSwitch())
             return InstanceGate::protectedView;
-        if (!compact && desk.active)
+        if (desk.active && IsWindowVisible(canvas.hwnd))
             return InstanceGate::boardView;
-        return compact ? InstanceGate::bubble : InstanceGate::window;
+        return InstanceGate::bubble;
     case WM_COPYDATA: {
         const auto* data = reinterpret_cast<const COPYDATASTRUCT*>(lp);
         if (data && data->dwData == InstanceGate::activateBoard && data->lpData && data->cbData > 0 &&
@@ -848,11 +883,14 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
             if (path.find(L'\0') != wstring::npos)
                 return FALSE;
             auto ext = board::extension(path);
-            if (path != L"@board" && ext != ".frameref" && ext != ".pur")
+            if (path != L"@board" && path != L"@settings" && path != L"@history" && ext != ".frameref" &&
+                ext != ".pur")
+                return FALSE;
+            if (!desk.requested.empty() && desk.requested != path)
                 return FALSE;
             desk.requested = path;
             if (webReady)
-                showBoard();
+                openRequested();
             return TRUE;
         }
         if (data && data->dwData == InstanceGate::activateBubble && !data->cbData)
@@ -900,10 +938,10 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
             // A board may be edited for days. Do not strand a second process
             // holding the instance lock until a future manual save.
             showBoard();
-            send({{"event","board"}, {"what","notice"}, {"text","请先保存画板，再打开新版 CueFrame"}});
+            sendBoard({{"event", "board"}, {"what", "notice"}, {"text", "请先保存画板，再打开新版 CueFrame"}});
             return 0;
         }
-        if (observer || !canSwitch() || desk.busy() || desk.dirty)
+        if (observer || !canSwitch() || protectTool() || desk.busy() || desk.dirty)
             return 2;
         closing = true;
         PostMessageW(hwnd, exitNow, 0, 0);
@@ -929,21 +967,8 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
         return TRUE;
     case WM_NCPAINT:
         return 0;
-    case WM_NCHITTEST: {
-        if (compact || fullscreen)
-            return HTCLIENT;
-        POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-        ScreenToClient(hwnd, &p);
-        RECT rc;
-        GetClientRect(hwnd, &rc);
-        int edge = MulDiv(5, GetDpiForWindow(hwnd), 96);
-        bool l = p.x < edge, r = p.x >= rc.right - edge, t = p.y < edge, b = p.y >= rc.bottom - edge;
-        if (t)
-            return l ? HTTOPLEFT : r ? HTTOPRIGHT : HTTOP;
-        if (b)
-            return l ? HTBOTTOMLEFT : r ? HTBOTTOMRIGHT : HTBOTTOM;
-        return l ? HTLEFT : r ? HTRIGHT : HTCLIENT;
-    }
+    case WM_NCHITTEST:
+        return HTCLIENT;
     case refreshMessage:
         refreshKeys();
         return 0;
@@ -962,7 +987,7 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_DISPLAYCHANGE:
     case WM_SETTINGCHANGE:
-        if (compact && !overlay && !closing && !IsIconic(hwnd))
+        if (!overlay && !closing && !IsIconic(hwnd))
             placeBubble();
         break;
     case WM_SIZE:
@@ -973,14 +998,7 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case restoreBubble:
         if (IsIconic(hwnd))
-            collapse(true);
-        return 0;
-    case WM_GETMINMAXINFO:
-        if (!compact && !fullscreen) {
-            auto i = reinterpret_cast<MINMAXINFO*>(lp);
-            int d = GetDpiForWindow(hwnd);
-            i->ptMinTrackSize = {MulDiv(desk.active ? 620 : 360, d, 96), MulDiv(420, d, 96)};
-        }
+            placeBubble();
         return 0;
     case WM_TIMER:
         if (wp == updateTimer) {
@@ -1032,7 +1050,10 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (m.value("event", "") == "audition" || m.value("event", "") == "error")
                 testing = false;
-            send(m);
+            if (m.value("event", "") == "error" && prefs.ready)
+                deliver(prefs.web.Get(), m);
+            else
+                send(m);
         }
         return 0;
     }
@@ -1043,7 +1064,7 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
         endObserver();
         return 0;
     case WM_CLOSE:
-        collapse(true, true);
+        placeBubble();
         return 0;
     case exitNow:
         if (overlay) {
@@ -1063,43 +1084,8 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 bool Studio::canSwitch() const {
-    return !closing && !overlay && !(observer && observer->selecting()) && !fullscreen && !waitingAck && !testing &&
-           !confirming && !isDraft(current) && keyMode != KeyMode::editing;
-}
-void Studio::revealLauncher(bool asBubble) {
-    if (!webReady) {
-        requestBubble = asBubble;
-        return;
-    }
-    if (asBubble) {
-        collapse(true);
-        return;
-    }
-    if (fullscreen)
-        fitVideo(false);
-    if (IsIconic(hwnd))
-        ShowWindow(hwnd, SW_RESTORE);
-    collapse(false);
-    if (!(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE)) {
-        // The expanded panel may belong to a disconnected display.
-        RECT box{};
-        GetWindowRect(hwnd, &box);
-        POINT mouse{};
-        GetCursorPos(&mouse);
-        auto area = workArea(rect(mouse.x, mouse.y, 1, 1));
-        int w = min(width(box), width(area)), h = min(height(box), height(area));
-        if (box.left < area.left || box.right > area.right || box.top < area.top || box.bottom > area.bottom) {
-            SetWindowPos(hwnd, HWND_NOTOPMOST, area.left + (width(area) - w) / 2, area.top + (height(area) - h) / 2,
-                         w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        }
-        if (!IsWindowVisible(hwnd))
-            ShowWindow(hwnd, SW_SHOW);
-        SetForegroundWindow(hwnd);
-    } else if (!IsWindowVisible(hwnd))
-        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-    if (controller)
-        controller->put_IsVisible(TRUE);
-    fitFrame();
+    return !closing && !overlay && !(observer && observer->selecting()) && !library.fullscreen && !waitingAck &&
+           !testing && !confirming && !isDraft(current) && keyMode != KeyMode::editing;
 }
 bool Studio::activate(const string& id, bool asBubble) {
     if (closing)
@@ -1112,23 +1098,22 @@ bool Studio::activate(const string& id, bool asBubble) {
         if (!overlay->running())
             return false;
         if (overlay->selecting()) {
-            requestBubble = asBubble;
-            reopening = true;
             overlay->requestClose();
         } else if (overlay->ready()) {
             bool prompt = !overlay->parked();
             overlay->park();
-            requestBubble = asBubble;
-            reopening = true;
-            revealLauncher(false);
+            placeBubble();
             if (prompt)
+                selectionOpenedLibrary = !library.wanted;
+            openLibrary(true);
+            if (prompt && library.ready)
                 send({{"event", "selectionPending"}});
         } else
             overlay->revealTools();
         return true;
     }
     if (hwnd)
-        revealLauncher(asBubble);
+        placeBubble();
     if (id.empty() || id == ticket)
         return true;
     if (!canSwitch() || !validToken(id))
@@ -1139,19 +1124,19 @@ bool Studio::activate(const string& id, bool asBubble) {
     // A panel can replace an idle request. Its new identity must never
     // inherit another conversation's media or unacknowledged delivery.
     auto next = request.value("mode", "home");
-    if (desk.active)
-        hideBoard();
-    auto prefs =
-        Settings::parse(request.contains("settings") ? request.at("settings") : readJson(data() / L"settings.json"));
+    // Panel overrides belong to the one explicitly requested shot or video.
+    // Never replace the preferences displayed by an already-open settings tool.
+    std::optional<Settings> once;
+    if ((next == "shot" || next == "video") && request.contains("settings"))
+        once = Settings::parse(request.at("settings"));
     if (!ticket.empty() && !draftDone)
         closePanel(ticket);
     current.clear();
     readyName.clear();
     ticket = id;
     draftDone = false;
-    initial = true;
     mode = next;
-    config = prefs;
+    launchConfig = std::move(once);
     if (hwnd) {
         SetWindowTextW(hwnd, (L"CueFrame   /   " + wide(ticket.substr(0, 4))).c_str());
         SetTimer(hwnd, 3, 1400, nullptr);
@@ -1161,7 +1146,6 @@ bool Studio::activate(const string& id, bool asBubble) {
     return true;
 }
 int Studio::run(string id, bool asBubble, bool updating, const fs::path& board) {
-    requestBubble = asBubble;
     InstanceGate gate;
     if (!gate.enter(id, InstanceGate::version(), asBubble, updating, board))
         return 0;
@@ -1186,11 +1170,12 @@ int Studio::run(string id, bool asBubble, bool updating, const fs::path& board) 
     GetCursorPos(&cursor);
     auto wa = workArea(rect(cursor.x, cursor.y, 1, 1));
     auto dpi = GetDpiForSystem();
-    int w = min(width(wa), MulDiv(424, dpi, 96)), h = min(height(wa), MulDiv(462, dpi, 96));
+    launchArea = wa;
+    int w = MulDiv(gate::bubbleWidth, dpi, 96), h = MulDiv(gate::bubbleHeight, dpi, 96);
     wstring caption = L"CueFrame";
     if (!ticket.empty())
         caption += L"   /   " + wide(ticket.substr(0, 4));
-    hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, caption.c_str(), frameStyle,
+    hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, caption.c_str(), WS_POPUP,
                            wa.left + (width(wa) - w) / 2, wa.top + (height(wa) - h) / 2, w, h, nullptr, nullptr,
                            wc.hInstance, this);
     if (!hwnd)
@@ -1203,10 +1188,6 @@ int Studio::run(string id, bool asBubble, bool updating, const fs::path& board) 
     SetTimer(hwnd, 5, 1800, nullptr);
     if (!ticket.empty())
         SetTimer(hwnd, 3, 1400, nullptr);
-    makeDark(hwnd);
-    fitFrame();
-    if (!requestBubble)
-        ShowWindow(hwnd, SW_SHOWNORMAL);
     launchWeb();
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -1218,51 +1199,15 @@ int Studio::run(string id, bool asBubble, bool updating, const fs::path& board) 
 } // namespace cf
 
 namespace cf {
-void Studio::fitVideo(bool full) {
-    if (full == fullscreen || compact || !hwnd)
-        return;
-    RECT target = beforeFullscreen;
-    if (full) {
-        MONITORINFO monitor{sizeof(monitor)};
-        if (!GetWindowRect(hwnd, &beforeFullscreen) ||
-            !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor))
-            return;
-        target = monitor.rcMonitor;
-#ifdef CUEFRAME_CHECKS
-        // The synthetic player must stay outside the interactive desktop.
-        target = rect(desktop().left - 2600, desktop().top - 1600, 1280, 720);
-#endif
-    }
-    fullscreen = full;
-    SetWindowLongPtrW(hwnd, GWL_STYLE, (full ? WS_POPUP | WS_SYSMENU : frameStyle) | WS_VISIBLE);
-    SetWindowPos(hwnd, nullptr, target.left, target.top, width(target), height(target),
-                 SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER);
-    fitFrame();
-    send({{"event", "fullscreen"}, {"value", fullscreen}});
-}
-void Studio::fitFrame() {
-    RECT r{};
-    if (!GetClientRect(hwnd, &r) || width(r) <= 0 || height(r) <= 0)
-        return;
-    auto dpi = GetDpiForWindow(hwnd);
-    int radius = MulDiv(2 * (compact ? 2 * gate::radius : gate::panelRadius), dpi, 96);
-    SetWindowRgn(hwnd, fullscreen ? nullptr : CreateRoundRectRgn(0, 0, width(r) + 1, height(r) + 1, radius, radius),
-                 TRUE);
-    if (controller) {
-        int pad = compact || fullscreen || desk.active ? 0 : MulDiv(gate::space, dpi, 96);
-        InflateRect(&r, -pad, -pad);
-        controller->put_Bounds(r);
-    }
-}
 bool Studio::canQuitFromTray() const {
-    return !closing && !overlay && !observer && !waitingAck && !confirming;
+    return !closing && !overlay && !observer && !waitingAck && !confirming && !protectTool();
 }
 
 void Studio::quitFromTray() {
     if (!canQuitFromTray())
         return;
     if (isDraft(current)) {
-        revealLauncher(false);
+        openLibrary(true);
         quitPending = true;
         send({{"event", "closing"}});
         return;
@@ -1363,6 +1308,7 @@ void Studio::syncTicket() {
         if (state != "closed")
             closePanel(ticket);
         ticket.clear();
+        launchConfig.reset();
         SetWindowTextW(hwnd, L"CueFrame");
         send({{"event", "detached"}, {"timeout", timedOut}});
     }

@@ -123,11 +123,12 @@ struct Harness {
         auto state = [&]() { return SendMessageW(host, InstanceGate::inspect, 0, 0); };
         require(open() && IsWindowVisible(host) && MonitorFromWindow(host, MONITOR_DEFAULTTONULL),
                 "offscreen launcher not recovered");
-        require(open(true) && owner.compact && state() == InstanceGate::bubble, "could not open bubble");
-        require(open() && !owner.compact && state() == InstanceGate::window, "could not expand launcher");
+        require(open(true) && state() == InstanceGate::bubble, "could not open bubble");
+        require(open() && state() == InstanceGate::bubble, "legacy open did not focus bubble");
         auto visibleBubble = [&] {
             auto style = GetWindowLongPtrW(host, GWL_EXSTYLE);
-            return state() == InstanceGate::bubble && owner.compact && !owner.closing && IsWindowVisible(host) &&
+            return state() == (owner.observer && owner.observer->selecting() ? InstanceGate::protectedView : InstanceGate::bubble) &&
+                   !owner.closing && IsWindowVisible(host) &&
                    !IsIconic(host) && (style & WS_EX_TOOLWINDOW) && (style & WS_EX_TOPMOST) &&
                    !(style & WS_EX_APPWINDOW);
         };
@@ -188,7 +189,7 @@ struct Harness {
         require(restored.bubbleAnchor && restored.bubbleAnchor->x == moved.left &&
                     restored.bubbleAnchor->y == moved.top,
                 "bubble position lost during restart");
-        require(open() && !(GetWindowLongPtrW(host, GWL_EXSTYLE) & WS_EX_TOPMOST), "expanded panel still floats");
+        require(open() && visibleBubble(), "legacy open lost the floating strip");
         SendMessageW(host, WM_CLOSE, 0, 0);
         GetWindowRect(host, &returned);
         require(visibleBubble() && EqualRect(&moved, &returned), "close moved the bubble");
@@ -200,7 +201,7 @@ struct Harness {
                     area.right >= returned.right && area.bottom >= returned.bottom,
                 "lost bubble after display change");
         owner.bubbleAnchor = restored.bubbleAnchor;
-        require(open() && !owner.compact, "could not reopen");
+        require(open() && visibleBubble(), "could not reopen");
         ShowWindow(host, SW_MINIMIZE);
         MSG restore{};
         while (PeekMessageW(&restore, host, WM_APP, 0xbfff, PM_REMOVE))
@@ -216,7 +217,7 @@ struct Harness {
         require(state() == InstanceGate::selecting && open(true) && owner.result.has_value(),
                 "unconfirmed picker stuck");
         owner.endCapture();
-        require(IsWindowVisible(host) && owner.compact && state() == InstanceGate::bubble,
+        require(IsWindowVisible(host) && state() == InstanceGate::bubble,
                 "return from picker did not restore bubble");
         require(open(), "could not reopen from the bubble");
         ShowWindow(host, SW_HIDE);
@@ -405,7 +406,7 @@ struct Harness {
                 overlay.sheet.resize(width(desktop()), height(desktop()));
                 std::fill_n(overlay.sheet.pixels, overlay.sheet.w * overlay.sheet.h, 0xff192854);
             };
-            owner.collapse(true);
+            owner.placeBubble();
             owner.trayChoice(Studio::TrayChoice::observe);
             auto observerState = [&] { return SendMessageW(host, InstanceGate::inspect, 1, 0); };
             require(owner.observer && owner.observer->selecting() && !owner.canSwitch() && visibleBubble() &&
@@ -549,7 +550,7 @@ struct Harness {
         // Compose a before/after reference strictly from our synthetic backing
         // image and the picker surfaces. No desktop DC is read here.
         {
-            owner.collapse(true);
+            owner.placeBubble();
             ShowWindow(host, SW_HIDE);
             owner.overlay = owner.makeOverlay();
             auto& picker = *owner.overlay;
@@ -639,14 +640,14 @@ struct Harness {
             GetWindowRect(host, &returned);
             require(visibleBubble() && EqualRect(&moved, &returned), "cancel did not return to the same bubble");
             require(open(true) && visibleBubble(), "repeat activation lost the bubble");
-            require(open() && !owner.compact, "could not expand after cancel");
+            require(open() && visibleBubble(), "could not reopen after cancel");
             ShowWindow(host, SW_HIDE);
             doc["bubbleCancel"] = true;
             SetActiveWindow(sample);
             owner.completeCopy();
             require(GetActiveWindow() == sample && visibleBubble(), "copy completion took focus or lost the bubble");
             doc["copyKeptFocus"] = true;
-            require(open(), "could not expand after auto-copy");
+            require(open(), "could not reopen after auto-copy");
             ShowWindow(host, SW_HIDE);
         }
         // Drive the actual secondary HWND. No desktop input or global shortcut registration.
@@ -1048,10 +1049,10 @@ struct Harness {
         owner.receive({{"action", "selectionChoice"}, {"discard", true}});
         require(owner.result && owner.result->path.empty(), "discard unexpectedly generated media");
         owner.endCapture();
-        require(state() == InstanceGate::bubble && owner.compact && IsWindowVisible(host),
+        require(state() == InstanceGate::bubble && IsWindowVisible(host),
                 "discard did not return to bubble");
         doc["selectionDiscardRestoresBubble"] = true;
-        require(open(), "could not expand the recovered bubble");
+        require(open(), "could not reopen the recovered bubble");
         ShowWindow(host, SW_HIDE);
         owner.overlay = owner.makeOverlay();
         Overlay& o = *owner.overlay;

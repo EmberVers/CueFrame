@@ -18,6 +18,9 @@ class InstanceGate {
     static constexpr ULONG_PTR activateBubble = 0x43465532;
     static constexpr ULONG_PTR activateBoard = 0x43465533;
     static constexpr UINT inspect = WM_APP + 35;
+    // inspect(2) reports independent, visible tools. Old hosts ignore wp=2 and
+    // return their ordinary State, so a tool mask must have its own marker.
+    static constexpr LRESULT toolState = 0x100, settingsVisible = 1, historyVisible = 2, boardVisible = 4;
     static constexpr UINT trayId = 101;
     enum State : LRESULT {
         unknown,

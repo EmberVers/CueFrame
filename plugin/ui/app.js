@@ -5,12 +5,12 @@
   const embedded = !native && window.parent !== window;
   const post = (action,extra={}) => native?.postMessage({action,...extra});
   const settings = {device:'',mic:true,system:false,gain:10,fps:30,systemVolume:36,enhance:true,quality:1,maxEdge:1920,cursor:true,follow:true};
-  let page='home', clip=null, linked='', waiting=false, inserted=false, runningTest=false, player=null;
-  let historyBusy=false, fromHistory=false, historyScroll=0;
+  let surface='',page='',clip=null,linked='',waiting=false,inserted=false,runningTest=false,player=null;
+  let historyBusy=false, historyScroll=0;
   let samples=null, inputs=[], pendingTicket=null, pollTimer=0, retryPayload=null, busy=false;
   const view=CueView,notice=view.setup(post),svg=view.glyph;
   const thumbs=view.thumbnails();
-  $('boardBtn').onclick=()=>openBoard();
+  $('boardBtn').onclick=$('bubbleBoard').onclick=()=>openBoard();
   async function openBoard(name){
     if(waiting||runningTest||clip?.draft||busy)return;
     silence();notice.hide();
@@ -47,6 +47,7 @@
   function changed(key,value){
     if(runningTest)silence();
     settings[key]=typeof value==='number'?Math.round(value):value;
+    if(key==='device'||key==='mic')warn('');
     save();
     if(!samples)return;
     if(['mic','device'].includes(key))clearTest();
@@ -81,8 +82,30 @@
     }
     mount('days',Gate.ComboBox({label:'自动清理',value:days,searchable:false,
       options:[1,3,7,14,30,90].map(value=>({value,label:value+' 天后'})),onChange:n=>post('days',{days:n})}));
-    $('prefTabs').append(Gate.SegmentedControl({label:'设置分类',value:'audioTab',
-      options:[['audioTab','声音'],['videoTab','录制'],['keyTab','快捷键'],['updateTab','更新']].map(option),onChange:tab}));
+    if(!native)return;
+    // Share the primary controls with the assistant panel. Only the desktop
+    // settings WebView moves them into the matching property groups.
+    const [mic,system]=$('audioTab').children;
+    mic.prepend($('micRow'),$('testing'));
+    system.prepend($('systemRow'));
+    $('videoTab').prepend($('picture'));
+    view.textButton('openLibrary','本地素材','library').onclick=()=>post('openHistory');
+    const items=[['audioTab','声音','wave'],['videoTab','录制','inspect'],['keyTab','快捷键','shortcuts'],
+      ['storageTab','存储','folder'],['updateTab','更新','download']].map(([id,name,type])=>({id,name,type}));
+    // Mount one control at a time so the keyboard and accessibility trees
+    // always have a single entry for each category.
+    const narrow=matchMedia('(max-width: 499px)');
+    function layoutTabs(){
+      const old=$('prefTabs').firstElementChild;
+      const value=document.querySelector('#prefs .pane:not([hidden])')?.id||'audioTab';
+      const props={label:'设置分类',value,onChange:tab};
+      const next=narrow.matches
+        ?Gate.SegmentedControl({...props,options:items.map(({id,name})=>({value:id,label:name}))})
+        :Gate.TreeView({...props,items,showLines:false});
+      old?.destroy?.();
+      $('prefTabs').replaceChildren(next);
+    }
+    layoutTabs();narrow.addEventListener('change',layoutTabs);
     view.place('autoUpdate',Gate.Switch({label:'自动检查更新',key:'autoUpdate',value:true,
       onChange:value=>post('automaticUpdates',{value})}));
     shortcutNames.forEach((label,i)=>{
@@ -144,6 +167,7 @@
     all('.pane').forEach(p=>p.hidden=p.id!==id);
     $('prefTabs').firstElementChild.setValue(id);
     if(id==='keyTab')drawKeys();
+    $(id).scrollTop=0;
     window.scrollTo(0,0);
   }
   // Gate dismisses the active hint during capture. Don't also navigate back
@@ -158,12 +182,16 @@
     if(editing>=0){endEdit();return}
     if(document.fullscreenElement||document.querySelector('[popover]:popover-open'))return;
     if(document.body.classList.contains('watching')){post('fullscreen',{value:false});return}
-    if(!tooltipEscape.has(e)&&page!=='home'&&!waiting&&page!=='pending')$('backBtn').click();
+    if(tooltipEscape.has(e)||waiting||!['prefs','history','preview'].includes(page))return;
+    $(page==='preview'?'backBtn':'minBtn').click();
   });
   window.addEventListener('blur',endEdit);
-  function preferences(id){
+  function preferences(id,message=''){
     if(!native)return launch('settings');
-    show('prefs');tab(id);
+    if(surface!=='settings')return post('openSettings',{tab:id||'',message});
+    if(page!=='prefs')show('prefs');
+    if(id&&$(id)?.matches('#prefs .pane'))tab(id);
+    if(message)warn(message);
   }
   function expiry(item){
     if(item.draft)return '未保存';
@@ -173,7 +201,7 @@
   }
   function controls(){
     if(native){
-      const toBoard=view.action('toBoardBtn','加入参考画板','canvas');
+      const toBoard=view.action('toBoardBtn','加入参考画板','layers');
       toBoard.hidden=false;
       toBoard.disabled=waiting||!!clip.draft;
       toBoard.onclick=()=>openBoard(clip?.name);
@@ -225,18 +253,15 @@
     endEdit();
     silence();page=name;warn('');
     all('#studio>section').forEach(s=>s.hidden=s.id!==name);
-    $('backBtn').hidden=name==='home'||name==='pending';
+    $('backBtn').hidden=name!=='preview';
     if(name!=='preview')$('toBoardBtn').hidden=true;
     document.querySelector('#titlebar .logo').toggleAttribute('hidden',!$('backBtn').hidden);
-    document.querySelector('h1').textContent=({prefs:'设置',history:'历史',preview:'预览'})[name]||'CueFrame';
-    $('settingsBtn').hidden=name==='prefs'||name==='pending';
-    $('historyBtn').hidden=name==='history'||name==='pending'||(name==='preview'&&fromHistory);
+    document.querySelector('h1').textContent=({prefs:'CueFrame 设置',preview:'预览'})[name]||'CueFrame';
+    $('settingsBtn').hidden=$('historyBtn').hidden=name!=='home';
     $('session').hidden=!linked||name==='pending';
     $('session').textContent=linked?'#'+linked.slice(0,4).toUpperCase():'';
     if(name!=='preview'){releasePlayer();$('media').replaceChildren()}
-    if(name==='prefs'&&samples)$('audioTab').firstElementChild.append($('testing'));
-    else if(name==='home')$('micRow').after($('testing'));
-    else if(name!=='prefs'&&samples)clearTest();
+    if(name!=='prefs'&&samples)clearTest();
     window.scrollTo(0,0);resize();
   }
   function paint(){
@@ -248,11 +273,12 @@
       (settings.enhance?'增强 · ':'')+'+'+settings.gain+' dB';
     $('micInfo').classList.toggle('missing',!!missing&&settings.mic);
     $('systemInfo').textContent=settings.system?settings.systemVolume+'%':'已关闭';
-    $('permission').hidden=!missing;
+    $('permission').hidden=!settings.mic||!missing;
     $('checkMic').disabled=runningTest?false:!settings.mic;
   }
   function renderDevices(list){
     inputs=list;
+    if(native&&surface!=='settings')return;
     const options=[{label:'跟随系统默认麦克风',value:''},...list.map(d=>({label:d.name,value:d.id}))];
     if(settings.device&&!list.some(d=>d.id===settings.device))
       options.push({label:'设备已断开，请重新选择',value:settings.device,disabled:true});
@@ -283,7 +309,7 @@
     view.textButton('processedPlay','处理后','play');
   }
   function testMic(){
-    if(!native)return launch('home');
+    if(!native)return launch('settings');
     if(runningTest){$('checkMic').disabled=true;post('finishTest');return}
     if(!inputs.length||(settings.device&&!inputs.some(d=>d.id===settings.device))){
       preferences('audioTab');warn('请连接麦克风并刷新');return;
@@ -291,20 +317,18 @@
     silence();warn('');samples=null;runningTest=true;$('testing').hidden=false;$('comparison').hidden=true;
     view.textButton('checkMic','结束','pause','primary');$('testTime').textContent='0.0s';post('test',{settings});
   }
-  function start(video){
-    const mini=document.body.classList.contains('mini');
-    if(mini&&(waiting||clip?.draft||runningTest)){post('compact',{value:false});return}
+  function start(video,request){
+    const active=request?.launchSettings||settings;
+    if(waiting||clip?.draft||runningTest)return;
     silence();warn('');if(samples)clearTest();
     if(embedded)return launch(video?'video':'shot');
-    if(!native)return warn('请从 Codex 的 CueFrame 面板或 CueFrame.exe 启动，浏览器预览无法采集桌面。');
-    if(video&&settings.mic&&(!inputs.length||(settings.device&&!inputs.some(d=>d.id===settings.device)))){
-      if(mini)post('compact',{value:false});
-      preferences('audioTab');warn('请连接麦克风并刷新');return;
+    if(!native)return warn('请从助手面板或 CueFrame.exe 启动，浏览器预览无法采集桌面。');
+    if(video&&active.mic&&(!inputs.length||(active.device&&!inputs.some(d=>d.id===active.device)))){
+      preferences('audioTab','未连接麦克风。连接后请刷新设备，或关闭麦克风继续录制。');return;
     }
-    post('capture',{video,settings});
+    post('capture',{video,settings:active,...(request?.link?{launch:request.link}:{})});
   }
   function preview(j){
-    if(page!=='preview')fromHistory=page==='history'&&!j.draft;
     releasePlayer();clip=j;show('preview');
     const v=document.createElement(j.video?'video':'img');
     if(j.video){
@@ -382,13 +406,13 @@
     $('clearHistory').onclick=()=>askCleanup(cleanup);
     $('moreHistory').hidden=true;
     $('moreHistory').onclick=null;
-    historyScroll=0;fromHistory=false;clip=null;
+    historyScroll=0;clip=null;
     root.querySelectorAll('button').forEach(b=>b.destroy?.());
     root.replaceChildren();
     $('count').textContent=items.length?String(items.length):'';
     if(!items.length){
       const line=document.createElement('div');line.className='empty dot-field';line.innerHTML=svg('folder')+'还没有素材';root.append(line);
-      if(focus)$('backBtn').focus({preventScroll:true});
+      if(focus)$('allFiles').focus({preventScroll:true});
       return;
     }
     function appendRow(item){
@@ -412,7 +436,7 @@
       remove.onclick=()=>askDelete(item,remove);
       tools.append(pin);
       if(native){
-        const add=view.command('加入参考画板','canvas');
+        const add=view.command('加入参考画板','layers');
         add.classList.add('history-board');
         add.onclick=()=>openBoard(item.name);
         tools.append(add);
@@ -439,14 +463,14 @@
     resize();
   }
   function updates(j){
-    view.updateBubble(j);
+    if(surface==='bubble')return view.updateBubble(j);
+    if(surface!=='settings')return;
     const fetching=j.phase==='fetching',checking=j.phase==='checking';
     const status=$('updateStatus');
     $('localChannel').hidden=!j.development;
     status.textContent=j.error||(checking?'正在检查…':fetching?(j.local||j.progress===100?'正在校验…':'下载中 '+j.progress+'%'):
       j.available?(j.local?'本地开发版 ':'新版本 ')+j.available:j.phase==='current'?'已是最新版本':'');
     status.classList.toggle('fault',!!j.error);
-    $('settingsBtn').classList.toggle('has-update',!!j.available);
     $('autoUpdate').setValue(j.automatic);
     const action=view.textButton('updateAction',fetching?'正在更新':checking?'正在检查':
       j.available?'更新并重启':'检查更新',j.available?'download':'reset',j.available?'primary':'normal');
@@ -455,36 +479,71 @@
   }
   function onNative(j){
     switch(j.event){
-      case 'init':
-        clip=null;inserted=false;waiting=false;fromHistory=false;historyScroll=0;afterChoice=null;
-        if(samples)clearTest();
+      case 'init':{
+        const first=!surface;
+        surface=j.surface||'bubble';
+        document.body.dataset.surface=surface;
         if(j.localFonts)view.useLocalFonts();
+        if(surface==='board')return;
+        if(surface==='settings'&&first)createFields();
+        clip=null;inserted=false;waiting=false;historyScroll=0;afterChoice=null;
+        if(samples)clearTest();
         if(j.version)view.versionTip(j.version,j.localFonts);
         $('appVersion').textContent='CueFrame '+(j.version||'');
-        if(!$('updateAction').dataset.state)updates({phase:'idle',automatic:true});
-        linked=j.link||'';days=j.days||7;fields.days.setValue(days);
+        if(first&&surface==='settings')updates({phase:'idle',automatic:true});
+        linked=j.link||'';days=j.days||7;fields.days?.setValue(days);
         hotkeys=j.keys||[];drawKeys();
-        Object.assign(settings,j.settings);renderDevices(j.devices||[]);show('home');
-        if(j.mode==='settings')preferences('audioTab');
-
-        if(j.mode==='history')post('history');
-        if(j.mode==='video'||j.mode==='shot')start(j.mode==='video');
+        Object.assign(settings,j.settings);renderDevices(j.devices||[]);
+        if(surface==='bubble'){
+          document.body.classList.add('mini');$('bubble').hidden=false;
+          view.measureBubble(post);
+          if(j.mode==='video'||j.mode==='shot')start(j.mode==='video',j);
+        }else{
+          $('studio').hidden=false;
+          show(surface==='settings'?'prefs':'history');
+        }
         break;
-      case 'devices':renderDevices(j.devices);break;
+      }
+      case 'showTool':
+        if(surface==='settings')preferences(j.tab,j.message);
+        if(surface==='history'&&!j.resume&&!waiting&&!clip?.draft&&!historyBusy&&
+            !document.querySelector('dialog[open]'))post('history');
+        break;
+      case 'historyCancelled':
+        historyBusy=false;
+        break;
+      case 'hideTool':
+        historyBusy=false;
+        endEdit();
+        notice.hide();
+        all('[popover]:popover-open').forEach(p=>p.hidePopover());
+        document.querySelector('dialog[open]')?.close('');
+        document.activeElement?.blur?.();
+        // The native host finishes any in-flight audition on close. Keep its
+        // short sample for the next visit instead of cancelling the result.
+        if(!runningTest)silence();
+        break;
+      case 'devices':
+        renderDevices(j.devices);
+        if(surface==='settings'&&inputs.length&&(!settings.device||inputs.some(d=>d.id===settings.device)))warn('');
+        break;
       case 'error':
-        if(document.body.classList.contains('mini'))post('compact',{value:false});
         if(historyBusy){historyBusy=false;toast(j.error);if(page==='history')post('history',{refresh:true});break}
         silence();afterChoice=null;
         if(page==='preview'&&clip?.draft)preview(clip);
         if(page==='prefs'&&!$('audioTab').hidden)$('permission').hidden=false;
         warn(j.error);break;
       case 'update':updates(j);break;
-      case 'days':days=j.value;fields.days.setValue(days);break;
-      case 'preferences':
-        Object.assign(settings,j.settings);days=j.days;fields.days.setValue(days);paint();
+      case 'days':days=j.value;fields.days?.setValue(days);break;
+      case 'preferences':{
+        const previousDevice=settings.device;
+        Object.assign(settings,j.settings);days=j.days;
+        if(surface==='settings'&&previousDevice!==settings.device)renderDevices(inputs);
+        else paint();
         if(samples&&!runningTest){silence();post('adjustTest')}
         if(page==='preview'&&clip)controls();
         break;
+      }
       case 'historyChanged':
         if(page==='history'&&!historyBusy&&!document.querySelector('dialog[open]'))post('history',{refresh:true});
         break;
@@ -492,7 +551,7 @@
         if(clip?.name===j.name&&page==='preview'){clip=null;post('history')}
         break;
       case 'bindings':hotkeys=j.keys;conflicts=j.conflicts||[];keyScope=j.scope||'here';drawKeys();break;
-      case 'shortcut':if(!document.querySelector('dialog[open]')&&!historyBusy&&editing<0&&keyScope==='here'&&!waiting&&!clip?.draft&&!runningTest)start(j.video);break;
+      case 'shortcut':if(surface==='bubble'&&keyScope==='here')start(j.video);break;
       case 'fullscreen':
         document.body.classList.toggle('watching',j.value);
         $(j.value?'restoreVideo':'maximizeVideo')?.focus({preventScroll:true});
@@ -511,9 +570,13 @@
       }
       case 'closing':leave(()=>post('quitDecision',{confirmed:true}),()=>post('quitDecision',{confirmed:false}));break;
       case 'copied':
-        clip=null;fromHistory=false;afterChoice=null;waiting=false;inserted=false;linked='';
-        show('home');break;
-      case 'discarded':clip=null;show('home');nextStep();break;
+        if(surface==='bubble')view.flashCopy();
+        break;
+      case 'discarded':
+        clip=null;show('history');
+        if(afterChoice)nextStep();
+        else post('history');
+        break;
       case 'retained':{
         if(j.name!==clip?.name||page!=='preview')return;
         const changed=clip.url!==j.url;
@@ -525,26 +588,12 @@
         $('session').hidden=true;
         for(const id of ['backBtn','historyBtn','settingsBtn','retry','pinBtn'])$(id).disabled=false;
         if(page==='preview')controls();
+        if(j.quiet)break;
         if(j.timeout)warn('未收到回执，请检查原对话，必要时复制。');
         else toast('已断开对话，仍可本地保存');break;
       case 'toast':toast(j.text);break;
       case 'history':days=j.days||days;history(j.items,j.changed,j.cleanup);break;
       case 'preview':preview(j);break;
-      case 'compact':
-        if(j.value){
-          endEdit();
-          notice.hide();
-          all('[popover]:popover-open').forEach(p=>p.hidePopover());
-          document.querySelector('dialog[open]')?.close('');
-          document.activeElement?.blur?.();
-          if(!runningTest)silence();
-          if(j.reset&&!clip?.draft&&!waiting){
-            clip=null;fromHistory=false;historyScroll=0;show('home');
-          }
-        }
-        document.body.classList.toggle('mini',j.value);$('bubble').hidden=!j.value;
-        if(j.value)view.measureBubble(post);
-        break;
       case 'waiting':waiting=true;pendingAck();break;
       case 'ack':
         if(j.name!==clip?.name)return;
@@ -560,22 +609,21 @@
         if(runningTest||samples)renderSample(j);break;
     }
   }
-  createFields();
   all('[data-act]').forEach(b=>b.onclick=()=>start(b.dataset.act==='video'));
-  $('backBtn').onclick=()=>leave(()=>{
-    if(page==='preview'&&fromHistory)post('history');
-    else{historyScroll=0;show('home')}
-  });
-  $('settingsBtn').onclick=()=>leave(()=>preferences('audioTab'));
+  $('backBtn').onclick=()=>leave(()=>post('history'));
+  $('settingsBtn').onclick=$('bubbleSettings').onclick=()=>preferences();
   $('checkMic').onclick=testMic;
   $('dismissTest').onclick=clearTest;
-  $('historyBtn').onclick=()=>leave(()=>native?post('history'):launch('history'));
+  $('historyBtn').onclick=()=>launch('history');
   $('minBtn').onclick=()=>post('minimize');
   document.querySelector('header').onpointerdown=e=>{
     if(e.button===0&&!e.target.closest('button'))post('drag');
   };
   $('refresh').onclick=()=>post('refresh');
-  $('expandBtn').onclick=()=>post('compact',{value:false});
+  $('bubble').oncontextmenu=e=>{
+    e.preventDefault();
+    if(surface==='bubble')post('bubbleMenu');
+  };
   $('drag').onpointerdown=e=>{if(e.button===0)post('drag')};
   $('permission').onclick=()=>post('micsettings');
   function listen(isRaw){
@@ -709,17 +757,19 @@
       bridgeReady=true;notify('ui/notifications/initialized',{});
       resize();await loadPrefs();
       if(!canDraft)warn('此客户端未声明可编辑草稿接口。可在本机窗口复制后粘贴。');
-    }catch(e){warn(e.message+' 也可请求 Codex「打开 CueFrame 本机窗口」。')}
+    }catch(e){warn(e.message+' 也可请求助手「打开 CueFrame 本机窗口」。')}
   }
-  paint();show('home');
   if(native){
     document.body.classList.add('native-view');
     native.addEventListener('message',e=>onNative(e.data));
     post('ready');
-  }else if(embedded){
-    new ResizeObserver(resize).observe($('studio'));
-    connect();
+  }else{
+    $('studio').hidden=false;
+    createFields();paint();show('home');
+    if(embedded){
+      new ResizeObserver(resize).observe($('studio'));
+      connect();
+    }else warn('此页面仅供查看。采集请从 CueFrame 插件或 CueFrame.exe 打开。');
   }
-  else warn('此页面仅供查看。采集请从 CueFrame 插件或 CueFrame.exe 打开。');
 })();
 

@@ -22,6 +22,8 @@ void setTestRoot(const fs::path&);
 }
 using namespace cf;
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
+    if (wstring(args) == L"--web" || wstring(args) == L"--board-web")
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     auto dir = executable().parent_path() / L"check";
     setTestRoot(dir / L"sandbox");
     if (wstring(args) == L"--board-web") {

@@ -128,7 +128,7 @@ struct ClipboardProbe {
         busy = false;
         verify(clips() / take.filename(), readFile(movie), false);
         require(retained && lookup(clips() / locked.filename()).life == Life::expiring && !host.observed &&
-                    !host.compact && host.ticket == id && host.current == shot && isDraft(shot) &&
+                    !host.closing && host.ticket == id && host.current == shot && isDraft(shot) &&
                     readJson(receipt(id)) == json{{"state", "pending"}} && host.keyMode == Studio::KeyMode::offline,
                 "observer interfered with the main draft, clipboard or panel ticket");
         doc["observer"] = "PNG and MP4, pending panel, protected draft and busy clipboard";
@@ -155,7 +155,7 @@ struct ClipboardProbe {
                     lookup(sideWarnedSaved).life == Life::expiring && events.size() == 1 &&
                     events.front().value("event", "") == "historyChanged" && !host.observed && !host.observer &&
                     host.current == shot && isDraft(shot) && host.ticket == id && !host.waitingAck &&
-                    !host.compact && (IsWindowVisible(host.hwnd) != FALSE) == sideVisible &&
+                    !host.closing && (IsWindowVisible(host.hwnd) != FALSE) == sideVisible &&
                     GetForegroundWindow() == sideFocus && host.keyMode == Studio::KeyMode::offline &&
                     readJson(receipt(id)) == json{{"state", "pending"}},
                 "side dual failure changed the main state or saved twice");
@@ -194,7 +194,7 @@ struct ClipboardProbe {
                     blockedNotice.find("历史") == string::npos &&
                     isDraft(sideBlocked) && fs::exists(sideBlocked) && !fs::exists(sideBlockedClip) &&
                     !host.observed && !host.observer && host.current == shot && isDraft(shot) &&
-                    host.ticket == id && !host.waitingAck && !host.compact &&
+                    host.ticket == id && !host.waitingAck && !host.closing &&
                     (IsWindowVisible(host.hwnd) != FALSE) == blockedVisible && GetForegroundWindow() == blockedFocus &&
                     host.keyMode == Studio::KeyMode::offline &&
                     readJson(receipt(id)) == json{{"state", "pending"}},
@@ -204,7 +204,7 @@ struct ClipboardProbe {
         verify(clips() / take.filename(), readFile(movie), false);
         host.result = Result{shot};
         host.endCapture();
-        require(host.compact && IsWindowVisible(host.hwnd) && !IsIconic(host.hwnd) &&
+        require(host.webReady && IsWindowVisible(host.hwnd) && !IsIconic(host.hwnd) &&
                     GetForegroundWindow() != host.hwnd &&
                     (GetWindowLongPtrW(host.hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) && !host.result &&
                     host.current.empty() && !host.confirming && host.canSwitch() &&
@@ -227,7 +227,7 @@ struct ClipboardProbe {
         host.endCapture();
         busy = false;
         require(attempts > 1, "clipboard should retry short locks");
-        require(isClip(video) && host.current == video && !isDraft(host.current) && !host.compact &&
+        require(isClip(video) && host.current == video && !isDraft(host.current) && !host.pendingPreview.is_null() &&
                     IsWindowVisible(host.hwnd),
                 "busy clipboard lost the recording or left an unsaved prompt");
         verify(photo, pixels, true);
@@ -251,7 +251,7 @@ struct ClipboardProbe {
                 warnedPreview = event.at("details").value("warning", "");
         require(attempts > 1 && isClip(warnedSaved) && !fs::exists(warned) &&
                     lookup(warnedSaved).life == Life::expiring && host.current == warnedSaved &&
-                    !host.compact && IsWindowVisible(host.hwnd) && !host.result &&
+                    !host.pendingPreview.is_null() && IsWindowVisible(host.hwnd) && !host.result &&
                     host.keyMode == Studio::KeyMode::normal,
                 "main dual failure lost the saved preview or state");
         require(warnedPreview.find("磁盘空间不足，录制提前结束") != string::npos &&
@@ -276,7 +276,7 @@ struct ClipboardProbe {
             if (event.value("event", "") == "preview")
                 blockedPreview = event.at("details").value("warning", "");
         require(isDraft(blocked) && fs::exists(blocked) && !fs::exists(blockedClip) &&
-                    host.current == blocked && !host.compact && IsWindowVisible(host.hwnd) &&
+                    host.current == blocked && !host.pendingPreview.is_null() && IsWindowVisible(host.hwnd) &&
                     !host.result && host.keyMode == Studio::KeyMode::normal &&
                     blockedPreview.find("磁盘空间不足，录制提前结束") != string::npos &&
                     blockedPreview.find("无法保存素材") != string::npos &&
@@ -289,14 +289,14 @@ struct ClipboardProbe {
         host.receive({{"action", "copy"}, {"name", utf8(photo.filename().native())}});
         verify(photo, pixels, true);
 
-        host.collapse(true);
+        host.placeBubble();
         ShowWindow(host.hwnd, SW_HIDE);
         auto capture = clipName(true);
         fs::copy_file(movie, capture);
         const auto saved = clips() / capture.filename();
         host.result = Result{capture};
         host.endCapture();
-        require(host.compact && IsWindowVisible(host.hwnd) && !IsIconic(host.hwnd) &&
+        require(host.webReady && IsWindowVisible(host.hwnd) && !IsIconic(host.hwnd) &&
                     GetForegroundWindow() != host.hwnd && host.current.empty() && !host.result && host.canSwitch(),
                 "did not restore bubble after stop");
         host.routeKeys(Studio::KeyMode::offline);

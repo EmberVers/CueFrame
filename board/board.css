@@ -1,8 +1,7 @@
 /* CueFrame • board.css */
-/* The board is a desktop mode. The launcher and the offline assistant keep
-   their existing G.A.T.E sizing and never load media from this work area. */
-body.in-board:not(.mini){overflow:hidden}
-body.in-board:not(.mini) #studio,body.mini #refBoard,.cf-board [hidden],.cf-board[hidden]{display:none!important}
+/* Mounted only in the board's dedicated WebView. */
+body.in-board{overflow:hidden}
+body.in-board #studio,.cf-board [hidden],.cf-board[hidden]{display:none!important}
 .cf-board{position:fixed;inset:0;isolation:isolate;display:flex;flex-direction:column;color:var(--ink);font:var(--font-body);background:var(--view-background)}
 .cf-board *{box-sizing:border-box}
 .cf-head,.cf-row,.cf-time-row,.cf-frame-box,.cf-pref,.cf-title,.cf-link-site,.cf-busy,.cf-region-heading{
@@ -97,7 +96,7 @@ body.in-board:not(.mini) #studio,body.mini #refBoard,.cf-board [hidden],.cf-boar
   padding:var(--space) var(--gap);font:var(--font-caption);border-radius:var(--control-radius);pointer-events:none}
 .cf-busy{top:calc(var(--bar-height) + 3 * var(--gap));bottom:auto;padding:var(--space) var(--space) var(--space) var(--panel-inset);
   background:var(--menu-bg);border:var(--panel-border);border-radius:var(--panel-radius);box-shadow:var(--shadow-popover)}
-.cf-board.with-timeline .cf-count,.cf-board.clean :is(.cf-head,.cf-count,.cf-dock,.cf-time-box,.cf-full-back),.cf-board.solo .cf-head,
+.cf-board.with-timeline .cf-count,.cf-board.clean :is(.cf-head,.cf-count,.cf-dock,.cf-time-box,.cf-full-back),.cf-board.is-full .cf-head,
 .cf-board:not(.is-full) .cf-full-back{display:none}
 .cf-board.is-full .cf-full-back{right:var(--gap);top:var(--gap);background:var(--panel-bg)}
 .cf-board.solo .cf-item{cursor:default}

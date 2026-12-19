@@ -60,20 +60,31 @@ static PROCESS_INFORMATION launchStudio(const wstring& flags, const fs::path& bi
 // Creating a process does not prove a launcher is visible. The child may
 // exit immediately after handing off to a hidden instance.
 json openLauncher(const string& view, const fs::path& installed) {
-    if (view != "window" && view != "bubble" && view != "board")
-        throw std::runtime_error("请选择主窗口、气泡或参考画板");
+    const bool bubble = view == "window" || view == "bubble"; // legacy clients still send window
+    if (!bubble && view != "board" && view != "settings" && view != "history")
+        throw std::runtime_error("请选择气泡、设置、本地素材或参考画板");
     auto state = InstanceGate::windowStatus();
     if (state.value("state", "") == "capture" && !state.value("visible", false)) {
         const bool raised = InstanceGate::recoverLegacyTools();
         return {{"state", "capture"}, {"window", state}, {"toolbarRaised", raised}};
     }
-    auto pi = launchStudio(view == "bubble" ? L" --bubble" : view == "board" ? L" --board" : L"",
+    // A tool request must not start an upgrade or interrupt a live selection.
+    auto blocked = [](const string& mode) {
+        return mode == "selecting" || mode == "ready" || mode == "reviewing" || mode == "recording" ||
+               mode == "paused" || mode == "saving" || mode == "capture" || mode == "protected";
+    };
+    if (!bubble && blocked(state.value("state", "")))
+        return {{"state", "protected"}, {"window", state}};
+    auto pi = launchStudio(bubble ? L" --bubble" : L" --" + wide(view),
                            installed.empty() ? executable() : installed);
     struct Release {
         HANDLE process;
         ~Release() { CloseHandle(process); }
     } hold{pi.hProcess};
-    const auto until = GetTickCount64() + (installed.empty() && view != "board" ? 5000 : 15000);
+    // The WebView profile may still be shutting down after a rapid restart.
+    // A cold bubble needs the same startup allowance as a tool window.
+    const bool warmBubble = bubble && installed.empty() && state.contains("tools") && state.at("state") != "launching";
+    const auto until = GetTickCount64() + (warmBubble ? 5000 : 15000);
     bool finished = false;
     do {
         if (!finished)
@@ -84,6 +95,13 @@ json openLauncher(const string& view, const fs::path& installed) {
         const auto mode = state.value("state", "");
         if (!installed.empty() && state.value("version", "") != CUEFRAME_VERSION)
             continue;
+        if (!bubble) {
+            if (blocked(mode))
+                return {{"state", "protected"}, {"window", state}};
+            if (state.contains("tools") && state.at("tools").value(view, false))
+                return {{"state", "opened"}, {"window", state}};
+            continue;
+        }
         if (mode == "closed" || mode == "launching" || mode == "selecting")
             continue;
         if (mode == "recording" || mode == "paused" || mode == "saving" || mode == "reviewing" || mode == "capture") {
@@ -91,8 +109,10 @@ json openLauncher(const string& view, const fs::path& installed) {
                 return {{"state", mode}, {"window", state}};
             continue;
         }
-        if ((mode == view || (view == "window" && mode == "board") || mode == "protected") && state.value("visible", false) &&
-            state.value("onScreen", false) && !state.value("minimized", false) && !state.value("cloaked", false))
+        // A pre-upgrade owner may still be displaying its old floating window.
+        const bool resident = (mode == "bubble" || mode == "board") && state.contains("tools");
+        if ((resident || mode == "protected") && state.value("visible", false) && state.value("onScreen", false) &&
+            !state.value("minimized", false) && !state.value("cloaked", false))
             return {{"state", mode == "protected" ? "protected" : "opened"}, {"window", state}};
     } while (GetTickCount64() < until);
     throw std::runtime_error("未能确认 CueFrame 窗口已显示，请检查 CueFrame 状态");
@@ -135,14 +155,15 @@ static json tools() {
               {"annotations", read},
               {"_meta", meta}},
          json{{"name", "cueframe_open"},
-              {"title", "打开 CueFrame 窗口"},
+              {"title", "打开 CueFrame"},
               {"description",
-               "Open the native Windows CueFrame launcher for a user who wants to capture, annotate "
-               "or test their microphone. Use view=bubble for the floating toolbar or view=board for the local "
-               "reference board. Does not capture or share media automatically."},
+               "Show the resident CueFrame toolbar (view=bubble, default; window is an alias). Use view=settings "
+               "for preferences and microphone tests, history for local media or board for the reference board. "
+               "Does not capture or share media automatically."},
               {"inputSchema",
                {{"type", "object"},
-                {"properties", {{"view", {{"type", "string"}, {"enum", json::array({"window", "bubble", "board"})}}}}},
+                {"properties", {{"view", {{"type", "string"},
+                                          {"enum", json::array({"window", "bubble", "board", "settings", "history"})}}}}},
                 {"additionalProperties", false}}},
               {"annotations", {{"readOnlyHint", false}, {"destructiveHint", false}, {"openWorldHint", false}}},
               {"_meta", {{"ui", {{"visibility", json::array({"app", "model"})}}}}}},
@@ -169,12 +190,14 @@ static json invoke(string name, const json& args) {
         description = "CueFrame 已就绪。";
         body["panel"] = true;
     } else if (name == "cueframe_open") {
-        const auto view = args.value("view", "window");
+        const auto view = args.value("view", "bubble");
         body = openLauncher(view);
         auto state = body.at("state").get<string>();
         if (state == "opened")
-            description = view == "bubble" ? "CueFrame 气泡已显示。" :
-                          body.at("window").value("state","") == "board" ? "CueFrame 参考画板已显示。" : "CueFrame 主窗口已显示。";
+            description = view == "board"      ? "CueFrame 参考画板已显示。"
+                          : view == "settings" ? "CueFrame 设置已显示。"
+                          : view == "history"  ? "CueFrame 本地素材已显示。"
+                                               : "CueFrame 气泡已显示。";
         else if (state == "reviewing")
             description = "已找回上次的选区，请在 CueFrame 窗口选择继续或放弃。";
         else if (state == "recording" || state == "paused")
@@ -186,7 +209,7 @@ static json invoke(string name, const json& args) {
         else if (body.value("toolbarRaised", false))
             description = "已找回旧版选区的工具条。处理当前选区后即可打开气泡。";
         else
-            description = "还有一个选区未处理，主窗口仍然隐藏。";
+            description = "还有一个选区未处理，完成后即可返回气泡。";
     } else if (name == "cueframe_launch") {
         string mode = args.value("mode", "");
         if (mode != "shot" && mode != "video" && mode != "home" && mode != "settings" && mode != "history")

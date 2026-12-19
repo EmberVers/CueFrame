@@ -157,15 +157,15 @@ string prettyError(const std::exception& ex) {
 } // namespace
 
 void Studio::boardTop() {
-    if (desk.active && !compact && !overlay)
-        SetWindowPos(hwnd, desk.top ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+    if (desk.active && !overlay) {
+        SetWindowPos(canvas.hwnd, desk.top ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        raiseBubble();
+    }
 }
 void Studio::showBoard(json intent) {
     if (!webReady || closing || overlay || testing || waitingAck || isDraft(current))
         return;
-    if (compact)
-        collapse(false);
     if (!desk.requested.empty()) {
         if (desk.requested == L"@board")
             desk.requested.clear();
@@ -173,12 +173,15 @@ void Studio::showBoard(json intent) {
             intent["open"] = true;
     }
     if (!desk.mounted) {
-        desk.intent = std::move(intent);
-        if (desk.loading)
+        // A second click while WebView2 is starting should still honour the
+        // first request to import a file or a specific item from history.
+        if (!intent.empty() || desk.intent.is_null())
+            desk.intent = std::move(intent);
+        if (!ensureTool(canvas) || desk.loading)
             return;
         auto js = boardScript();
         desk.loading = true;
-        auto hr = web->ExecuteScript(
+        auto hr = canvas.web->ExecuteScript(
             js.c_str(), Callback<ICoreWebView2ExecuteScriptCompletedHandler>([this](HRESULT hr, LPCWSTR response) {
                             desk.loading = false;
                             if (closing)
@@ -197,55 +200,20 @@ void Studio::showBoard(json intent) {
         }
         return;
     }
-    if (!desk.active) {
-        desk.active = true;
-        GetWindowRect(hwnd, &desk.previous);
-        auto area = workArea(desk.previous);
-        auto dest = desk.bounds;
-        if (IsRectEmpty(&dest) || !MonitorFromRect(&dest, MONITOR_DEFAULTTONULL)) {
-            const auto dpi = GetDpiForWindow(hwnd);
-            int w = min(int(width(area) * .91), MulDiv(1440, dpi, 96));
-            int h = min(int(height(area) * .9), MulDiv(940, dpi, 96));
-            dest = rect(area.left + (width(area) - w) / 2, area.top + (height(area) - h) / 2, w, h);
-        }
-#ifdef CUEFRAME_CHECKS
-        dest = rect(desktop().left - 2600, desktop().top - 1600, 1280, 800);
-#endif
-        SetWindowPos(hwnd, desk.top ? HWND_TOPMOST : HWND_NOTOPMOST, dest.left, dest.top, width(dest), height(dest),
-                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        fitFrame();
-    }
-    send({{"event", "board"}, {"what", "show"}, {"intent", std::move(intent)}});
+    desk.active = true;
+    presentTool(canvas);
+    sendBoard({{"event", "board"}, {"what", "show"}, {"intent", std::move(intent)}});
 }
 void Studio::hideBoard() {
-    if (!desk.active)
+    if (!desk.active || desk.capture)
         return;
-    if (compact)
-        collapse(false);
-    if (fullscreen)
-        fitVideo(false);
     desk.active = false;
-    GetWindowRect(hwnd, &desk.bounds);
-    send({{"event", "board"}, {"what", "hide"}});
-    auto r = desk.previous;
-    auto area = workArea(r);
-    if (!MonitorFromRect(&r, MONITOR_DEFAULTTONULL) && !(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE)) {
-        int w = min(width(r), width(area)), h = min(height(r), height(area));
-        r = rect(area.left + (width(area) - w) / 2, area.top + (height(area) - h) / 2, w, h);
-    }
-    SetWindowPos(hwnd, HWND_NOTOPMOST, r.left, r.top, width(r), height(r), SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    fitFrame();
+    sendBoard({{"event", "board"}, {"what", "hide"}});
+    concealTool(canvas);
 }
 void Studio::returnToBoard() {
     routeKeys(KeyMode::normal);
-    reopening = requestBubble = false;
-    if (controller)
-        controller->put_IsVisible(TRUE);
-    bool passive = (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE) != 0;
-    ShowWindow(hwnd, passive ? SW_SHOWNOACTIVATE : SW_SHOW);
-    boardTop();
-    if (!passive)
-        SetForegroundWindow(hwnd);
+    presentTool(canvas);
     string warning = result ? result->error : "";
     int importId = 0;
     if (result && !result->path.empty()) {
@@ -253,8 +221,7 @@ void Studio::returnToBoard() {
         if (!delivery.error.empty())
             warning = delivery.error;
         if (!delivery.saved) {
-            send({{"event", "board"}, {"what", "captured"}});
-            hideBoard();
+            sendBoard({{"event", "board"}, {"what", "captured"}});
             result->detail["warning"] = warning;
             display(result->path, result->detail);
             result.reset();
@@ -268,7 +235,7 @@ void Studio::returnToBoard() {
         }
     }
     result.reset();
-    send({{"event", "board"}, {"what", "captured"}, {"importId", importId}, {"warning", warning}});
+    sendBoard({{"event", "board"}, {"what", "captured"}, {"importId", importId}, {"warning", warning}});
 }
 void Studio::queueBoard(board::Request request) {
     if (desk.queue.size() >= board::maxItems)
@@ -337,13 +304,13 @@ void Studio::boardResult(json j) {
             fs::path image;
             if (value.contains("image"))
                 image = board::exports() / wide(value.at("image").get<string>());
-            clipboard.publishFiles(hwnd, list, image);
+            clipboard.publishFiles(canvas.hwnd, list, image);
             value = {{"count", list.size()}};
         }
     } catch (const std::exception& ex) {
         j["error"] = prettyError(ex);
     }
-    send(j);
+    sendBoard(j);
 }
 void Studio::boardWebMessage(const json& j, ICoreWebView2WebMessageReceivedEventArgs* args) {
     if (closing)
@@ -361,7 +328,7 @@ void Studio::boardWebMessage(const json& j, ICoreWebView2WebMessageReceivedEvent
     } catch (const std::exception& ex) {
         auto result = reply(j.value("id", 0));
         result["error"] = prettyError(ex);
-        send(result);
+        sendBoard(result);
     }
 }
 
@@ -373,7 +340,8 @@ void Studio::receiveBoard(const json& j, vector<fs::path> files) {
             error("请先完成当前操作");
             return;
         }
-        showBoard({{"history", j.value("name", "")}});
+        const auto name = j.value("name", "");
+        showBoard(name.empty() ? json::object() : json{{"history", name}});
         return;
     }
     if (!desk.mounted)
@@ -384,7 +352,7 @@ void Studio::receiveBoard(const json& j, vector<fs::path> files) {
             desk.file.clear();
         board::remember(j.at("doc"), desk.file, desk.dirty);
         if (id)
-            send(reply(id));
+            sendBoard(reply(id));
         return;
     }
     if (op == "cancel") {
@@ -394,7 +362,7 @@ void Studio::receiveBoard(const json& j, vector<fs::path> files) {
         else if (std::erase_if(desk.queue, [&](const auto& job) { return job.args.at("id") == key; })) {
             auto cancelled = reply(key);
             cancelled["error"] = "已取消";
-            send(cancelled);
+            sendBoard(cancelled);
         }
         return;
     }
@@ -411,11 +379,13 @@ void Studio::receiveBoard(const json& j, vector<fs::path> files) {
         boardTop();
         return;
     }
-    if (!desk.active || overlay || compact) {
+    // Ordinary recording keeps the board visible and interactive. Only the
+    // explicit capture-to-board path suspends its source window.
+    if (!desk.active || desk.capture) {
         if (id) {
             auto cancelled = reply(id);
             cancelled["error"] = "已取消";
-            send(cancelled);
+            sendBoard(cancelled);
         }
         return;
     }
@@ -424,16 +394,18 @@ void Studio::receiveBoard(const json& j, vector<fs::path> files) {
         return;
     }
     if (op == "screen") {
-        fitVideo(j.value("value", false));
-        send({{"event", "board"}, {"what", "screen"}, {"value", fullscreen}});
+        fitToolVideo(canvas, j.value("value", false));
+        sendBoard({{"event", "board"}, {"what", "screen"}, {"value", canvas.fullscreen}});
         return;
     }
     if (op == "capture") {
-        if (!desk.capture && !testing && !confirming) {
-            if (fullscreen)
-                fitVideo(false);
-            start(j.value("video", false));
+        if (overlay || (observer && observer->selecting())) {
+            sendBoard({{"event", "board"}, {"what", "notice"}, {"text", "请先完成当前采集"}});
+            return;
         }
+        if (canvas.fullscreen)
+            fitToolVideo(canvas, false);
+        start(j.value("video", false), true);
         return;
     }
     if (op == "exit") {
@@ -442,29 +414,29 @@ void Studio::receiveBoard(const json& j, vector<fs::path> files) {
             closing = true;
             PostMessageW(hwnd, exitNow, 0, 0);
         } else
-            send({{"event", "board"}, {"what", "notice"}, {"text", "请先完成或取消正在进行的任务"}});
+            sendBoard({{"event", "board"}, {"what", "notice"}, {"text", "请先完成或取消正在进行的任务"}});
         return;
     }
     if (op == "external") {
         auto url = j.at("url").get<string>();
         if (!board::publicLink(url))
             throw std::runtime_error("仅支持公开的 HTTP 或 HTTPS 链接");
-        ShellExecuteW(hwnd, L"open", wide(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        ShellExecuteW(canvas.hwnd, L"open", wide(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         return;
     }
     if (op == "history") {
-        send(reply(id, desktopHistory()));
+        sendBoard(reply(id, desktopHistory()));
         return;
     }
     if (op == "associate") {
 #ifndef CUEFRAME_CHECKS
         board::offerAssociation();
 #endif
-        send(reply(id));
+        sendBoard(reply(id));
         return;
     }
     if (op == "capabilities") {
-        send(reply(id, board::capabilities()));
+        sendBoard(reply(id, board::capabilities()));
         return;
     }
     if (op == "image") {
@@ -472,36 +444,36 @@ void Studio::receiveBoard(const json& j, vector<fs::path> files) {
         if (board::mediaType(ext) != "image" && ext != ".gif")
             throw std::runtime_error("不支持粘贴的图片格式");
         auto key = board::ingestData(fromBase64(j.at("data").get_ref<const string&>()), ext);
-        send(reply(id, {{"assets", json::array({board::asset(key, "粘贴" + ext)})}}));
+        sendBoard(reply(id, {{"assets", json::array({board::asset(key, "粘贴" + ext)})}}));
         return;
     }
     if (op == "reset") {
         desk.file.clear();
         desk.dirty = false;
         board::remember(board::blank(), {}, false);
-        send(reply(id));
+        sendBoard(reply(id));
         return;
     }
     if (id <= 0)
         return;
     board::Request request{j};
-    auto cancelled = [&] { send(reply(id, {{"cancelled", true}})); };
+    auto cancelled = [&] { sendBoard(reply(id, {{"cancelled", true}})); };
     if (op == "open" || op == "import" || op == "relink") {
         if (op == "open" && j.value("pending", false) && !desk.requested.empty())
             request.files = {std::exchange(desk.requested, fs::path{})};
         else
-            request.files = chooseFiles(hwnd, op);
+            request.files = chooseFiles(canvas.hwnd, op);
         if (request.files.empty())
             return cancelled();
     } else if (op == "drop" || op == "paste") {
         if (op == "paste")
-            files = pastedFiles(hwnd);
+            files = pastedFiles(canvas.hwnd);
         if (files.empty())
             return cancelled();
         if (files.size() == 1 &&
             (board::extension(files[0]) == ".frameref" || board::extension(files[0]) == ".pur")) {
             desk.requested = files.front();
-            send(reply(id, {{"open", true}}));
+            sendBoard(reply(id, {{"open", true}}));
             return;
         }
         request.files = std::move(files);
@@ -521,7 +493,7 @@ void Studio::receiveBoard(const json& j, vector<fs::path> files) {
         if (op == "save" && !desk.file.empty() && !j.value("as", false))
             request.dest = desk.file;
         else {
-            auto choice = chooseFiles(hwnd, op, j.value("suffix", ".png"));
+            auto choice = chooseFiles(canvas.hwnd, op, j.value("suffix", ".png"));
             if (choice.empty())
                 return cancelled();
             request.dest = choice.front();

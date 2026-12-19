@@ -14,12 +14,12 @@ void StudioProbe::boardDesktop(const fs::path& dir, json& doc) {
     wc.lpfnWndProc = Studio::dispatch;
     wc.lpszClassName = L"CueFrame.Board.Offscreen";
     RegisterClassExW(&wc);
-    auto window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wc.lpszClassName, L"Board QA",
-                                  WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX, desktop().left - 2400,
+    auto window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
+                                  wc.lpszClassName, L"Board QA", WS_POPUP, desktop().left - 2400,
                                   desktop().top - 2400, 424, 462, nullptr, nullptr, wc.hInstance, &s);
     require(window != nullptr, "no board test window");
     s.clipboard = MediaClipboard{Clip::open, Clip::empty, Clip::set, Clip::close};
-    auto js = [&](const wchar_t* code) { return script(s, code); };
+    auto js = [&](const wchar_t* code) { return script(s.canvas, code); };
     auto until = [&](const wchar_t* code, const char* why) { spin([&] { return js(code) == true; }, why, 15000); };
     auto key = [&](const wchar_t* ch, bool ctrl = false, bool shift = false) {
         auto evt =
@@ -33,7 +33,7 @@ void StudioProbe::boardDesktop(const fs::path& dir, json& doc) {
         auto bounds = js(L"(()=>{const r=document.querySelector('.cf-media video').getBoundingClientRect();"
                          "return [r.left/innerWidth,r.top/innerHeight,r.right/innerWidth,r.bottom/innerHeight]})()");
         doc["bars"][name] = bounds;
-        snap(s, dir / (name + ".png"));
+        snap(s.canvas, dir / (name + ".png"));
     };
     auto still = dir / L"蓝色.png";
     auto gif = dir / L"动图.gif";
@@ -98,17 +98,33 @@ void StudioProbe::boardDesktop(const fs::path& dir, json& doc) {
         s.launchWeb();
         spin([&] { return s.webReady; }, "WebView2 not ready", 16000);
         delay(180);
-        snap(s, dir / "home.png");
+        RECT anchor{};
+        GetWindowRect(window, &anchor);
+        auto bubble = [&] {
+            RECT r{};
+            require(GetWindowRect(window, &r) && EqualRect(&r, &anchor) && IsWindowVisible(window) &&
+                        !IsIconic(window) && (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST),
+                    "bubble moved, vanished or lost topmost status");
+        };
+        bubble();
+        snap(s, dir / "bubble.png");
+        clickButton(s, L"#bubbleBoard");
+        spin([&] { return s.desk.active && s.desk.mounted && IsWindowVisible(s.canvas.hwnd); },
+             "bubble failed to open independent board", 16000);
+        HWND canvas = s.canvas.hwnd;
+        require(canvas != window && s.web.Get() != s.canvas.web.Get(), "board reused bubble window");
+        bubble();
         js(L"window.qaErrors=[];window.qaBridge=[];window.addEventListener('error',e=>qaErrors.push(e.message));"
            "window.chrome.webview.addEventListener('message',e=>{if(e.data.event==='board')"
            "qaBridge.push([e.data.what,e.data.op,e.data.id,e.data.error||''])})");
-        clickButton(s, L"#boardBtn");
-        spin([&] { return s.desk.active && s.desk.mounted; }, "real launcher failed to open embedded board");
-        until(L"!!document.querySelector('.cf-welcome:not([hidden])') && qaBridge.some(r=>r[1]==='restore')",
-              "no board draft");
+        // The first asynchronous restore can finish before the QA listener attaches.
+        spin([&] { return fs::exists(board::home() / L"session.json") && !s.desk.busy(); }, "no board draft");
+        until(L"!!document.querySelector('.cf-welcome:not([hidden])') && "
+              "document.body.dataset.surface==='board' && !document.getElementById('studio').offsetWidth",
+              "wrong dedicated surface");
         require(SendMessageW(window, InstanceGate::inspect, 0, 0) == InstanceGate::boardView,
                 "board status unavailable");
-        snap(s, dir / "empty.png");
+        snap(s.canvas, dir / "empty.png");
         // Repack an independently generated scene with the production writer,
         // reopen via the same WM_COPYDATA path as Windows Open With.
         const auto example = dir / L"CueFrame 弹跳节奏.frameref";
@@ -124,22 +140,22 @@ void StudioProbe::boardDesktop(const fs::path& dir, json& doc) {
               "document.querySelector('.cf-title span').textContent==='CueFrame 弹跳节奏'",
               "sample scene incomplete");
         spin([&] { return !s.desk.busy(); }, "sample indexing");
-        snap(s, dir / "scene.png");
-        clickButton(s, L".cf-region-heading");
+        snap(s.canvas, dir / "scene.png");
+        clickButton(s.canvas, L".cf-region-heading");
         key(L" ");
         until(L"!document.querySelector('.cf-media video').paused", "frame did not start movies");
         key(L" ");
         until(L"document.querySelector('.cf-media video').paused", "frame did not pause movies");
-        clickButton(s, L".cf-media");
+        clickButton(s.canvas, L".cf-media");
         until(L"document.querySelector('.cf-range-caption')?.textContent.includes('42')", "scene range");
-        snap(s, dir / "scene-range.png");
+        snap(s.canvas, dir / "scene-range.png");
         key(L"k", true);
         until(L"!document.querySelector('.cf-media')", "sample reset failed");
         doc["example"] = "WM_COPYDATA / video, GIF, labels, note, region playback";
-        clickButton(s, L".cf-head [aria-label=本地素材]");
+        clickButton(s.canvas, L".cf-head [aria-label=本地素材]");
         until(L"!!document.querySelector('dialog[open] .cf-history-row')", "history did not populate");
-        clickButton(s, L".cf-history-row");
-        clickButton(s, L"dialog[open] .gate-dialog-actions button:last-child");
+        clickButton(s.canvas, L".cf-history-row");
+        clickButton(s.canvas, L"dialog[open] .gate-dialog-actions button:last-child");
         until(L"document.querySelector('.cf-media img')?.naturalWidth===400", "history image not loaded");
         require(s.desk.dirty && !s.safeToRestart(), "dirty document not protected");
         // This CDP drag targets the isolated WebView, not the user's desktop.
@@ -159,7 +175,7 @@ void StudioProbe::boardDesktop(const fs::path& dir, json& doc) {
                           {{"items", json::array()},
                            {"files", json::array({utf8(gif.native()), utf8(movie.native())})},
                            {"dragOperationsMask", 1}}}};
-            check(s.web->CallDevToolsProtocolMethod(L"Input.dispatchDragEvent", wide(drop.dump()).c_str(), cb.Get()),
+            check(s.canvas.web->CallDevToolsProtocolMethod(L"Input.dispatchDragEvent", wide(drop.dump()).c_str(), cb.Get()),
                   "drag refused");
             spin([&] { return got; }, "drag did not arrive");
             check(status, "WebView2 drag failed");
@@ -172,7 +188,7 @@ void StudioProbe::boardDesktop(const fs::path& dir, json& doc) {
         key(L"Escape");
         key(L"a");
         delay(50);
-        clickButton(s, L".cf-world .cf-media:last-child");
+        clickButton(s.canvas, L".cf-world .cf-media:last-child");
         key(L"Home");
         auto seek = [&](int frame) {
             js((L"(()=>{const f=document.querySelector('.cf-frame-box input');f.focus();f.value='" +
@@ -200,7 +216,7 @@ void StudioProbe::boardDesktop(const fs::path& dir, json& doc) {
         until(L"document.querySelectorAll('.cf-media').length===5 && document.querySelector('.cf-media:last-child "
               L"img')?.naturalWidth===512",
               "full-size still not rendered");
-        clickButton(s, L".cf-world .cf-media:last-child");
+        clickButton(s.canvas, L".cf-world .cf-media:last-child");
         Clip::object.Reset();
         key(L"c", true);
         auto copy = singleCopy(".png");
@@ -211,7 +227,7 @@ void StudioProbe::boardDesktop(const fs::path& dir, json& doc) {
         s.desk.file = file;
         key(L"s", true);
         until(L"!!document.querySelector('dialog[open]')", "no portable-media warning");
-        clickButton(s, L"dialog[open] .gate-dialog-actions button:last-child");
+        clickButton(s.canvas, L"dialog[open] .gate-dialog-actions button:last-child");
         spin([&] { return !s.desk.dirty && !s.desk.busy() && fs::exists(file); }, "no saved board");
         until(L"document.querySelector('.cf-title span').textContent==='节奏测试'", "wrong file label");
         auto portable = board::load(file);
@@ -257,27 +273,76 @@ void StudioProbe::boardDesktop(const fs::path& dir, json& doc) {
         delay(80);
         inspectBars("reopened");
         require(lookup(original).life == Life::pinned, "board changed history pin");
-        // Drive only the post-capture handoff, never the user's desktop or mic.
+        // Only drive the suspend/resume and completion paths. Never sample a real desktop or mic.
+        auto ordinary = clipName(false);
+        fs::copy_file(still, ordinary);
+        s.suspendCaptureTools();
+        // An unstarted overlay is a sentinel only, so no desktop pixels are accessed.
+        s.overlay = s.makeOverlay();
+        require(!IsWindowVisible(window) && IsWindowVisible(canvas), "ordinary capture hid the reference board");
+        clickButton(s.canvas, L".cf-head [aria-label=本地素材]");
+        until(L"!!document.querySelector('dialog[open] .cf-history-row')", "visible board became inert");
+        clickButton(s.canvas, L"dialog[open] .gate-dialog-actions button:first-child");
+        until(L"!document.querySelector('dialog[open]')", "history didn't close");
+        clickButton(s.canvas, L".cf-head [aria-label=截图到画板]");
+        until(L"qaBridge.some(r=>r[0]==='notice')", "missing nested-capture warning");
+        require(!s.desk.capture && IsWindowVisible(canvas), "ordinary capture became a board capture");
+        s.result = Result{ordinary};
+        s.endCapture();
+        bubble();
+        require(!s.desk.busy() && isClip(clips() / ordinary.filename()) &&
+                    js(L"document.querySelectorAll('.cf-media').length") == 5,
+                "an unrelated capture entered the board");
         const auto shot = clipName(false);
         fs::copy_file(still, shot);
         s.desk.capture = true;
+        s.sendBoard({{"event", "board"}, {"what", "capturing"}});
+        s.suspendCaptureTools();
+        require(!IsWindowVisible(window) && !IsWindowVisible(canvas), "capture-to-board left its tools visible");
         s.result = Result{shot};
         s.endCapture();
         until(L"document.querySelectorAll('.cf-media').length===6", "finished shot was not added");
-        require(s.desk.active && isClip(clips() / shot.filename()), "capture did not retain its normal saved file");
-        clickButton(s, L".cf-head [aria-label=收起为气泡]");
-        spin([&] { return s.compact && s.desk.active; }, "board lost compact state");
-        until(L"document.body.classList.contains('mini') && document.querySelector('#refBoard').offsetWidth===0",
-              "board overlays bubble");
-        s.collapse(false);
-        until(L"document.querySelector('#refBoard').offsetWidth>0", "bubble did not expand back to board");
-        clickButton(s, L".cf-head button:first-child");
-        spin([&] { return !s.desk.active; }, "back did not restore launcher");
-        require(MonitorFromWindow(window, MONITOR_DEFAULTTONULL) == nullptr, "test window moved onscreen");
-        clickButton(s, L"#boardBtn");
-        until(
-            L"document.querySelector('#refBoard').offsetWidth>0 && document.querySelectorAll('.cf-media').length===6",
-            "board did not survive return");
+        require(s.desk.active && IsWindowVisible(canvas) && isClip(clips() / shot.filename()),
+                "capture did not return to the board and retain its normal saved file");
+        bubble();
+        key(L"F11");
+        spin([&] { return s.canvas.fullscreen; }, "board didn't enter fullscreen");
+        bubble();
+        key(L"Escape");
+        spin([&] { return !s.canvas.fullscreen; }, "board didn't exit fullscreen");
+        s.receiveBoard({{"op","top"},{"value",true}});
+        require(GetWindowLongPtrW(canvas,GWL_EXSTYLE) & WS_EX_TOPMOST, "board not pinned");
+        clickButton(s, L"#bubbleSettings");
+        spin([&] { return s.prefs.ready && IsWindowVisible(s.prefs.hwnd); }, "settings missing alongside board", 12000);
+        require(GetWindowLongPtrW(s.prefs.hwnd,GWL_EXSTYLE) & WS_EX_TOPMOST, "pinned board obscured settings");
+        SendMessageW(s.prefs.hwnd,WM_ACTIVATE,WA_INACTIVE,0);
+        require(!(GetWindowLongPtrW(s.prefs.hwnd,GWL_EXSTYLE) & WS_EX_TOPMOST), "settings stayed pinned");
+        s.receiveBoard({{"op","top"},{"value",false}});
+        s.openLibrary();
+        spin([&] { return s.library.ready && IsWindowVisible(s.library.hwnd); }, "history missing alongside board", 12000);
+        bubble();
+        for (auto h : {window, canvas, s.prefs.hwnd, s.library.hwnd}) {
+            require(IsWindowVisible(h) && (GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) &&
+                        MonitorFromWindow(h, MONITOR_DEFAULTTONULL) == nullptr, "unexpected desktop or taskbar window");
+        }
+        require(s.prefs.hwnd != canvas && s.library.hwnd != canvas && s.prefs.hwnd != s.library.hwnd &&
+                    s.prefs.hwnd != window && s.library.hwnd != window, "shared tool window");
+        clickButton(s.canvas, L".cf-head [aria-label=关闭画板]");
+        spin([&] { return !s.desk.active && !IsWindowVisible(canvas); }, "close did not hide board");
+        bubble();
+        require(IsWindowVisible(s.prefs.hwnd) && IsWindowVisible(s.library.hwnd) && s.desk.dirty && !s.safeToRestart(),
+                "closing board disrupted other windows or lost the draft");
+        clickButton(s, L"#bubbleBoard");
+        until(L"document.querySelector('#refBoard').offsetWidth>0 && document.querySelectorAll('.cf-media').length===6",
+              "board did not survive return");
+        require(canvas == s.canvas.hwnd && IsWindowVisible(canvas), "board was not reused");
+        SendMessageW(s.prefs.hwnd, WM_CLOSE, 0, 0);
+        require(!IsWindowVisible(s.prefs.hwnd) && IsWindowVisible(s.library.hwnd) && IsWindowVisible(canvas),
+                "settings closed another tool");
+        SendMessageW(s.library.hwnd, WM_CLOSE, 0, 0);
+        require(!IsWindowVisible(s.library.hwnd) && IsWindowVisible(canvas), "history closed board");
+        bubble();
+        doc["independent"] = true;
         doc["errors"] = js(L"qaErrors");
         require(doc.at("errors").empty(), "script errors");
         doc["events"] = js(L"qaBridge.filter(e=>e[0]==='result')");
@@ -285,14 +350,14 @@ void StudioProbe::boardDesktop(const fs::path& dir, json& doc) {
         require(doc.at("count") == 6, "session not persisted");
         s.quitFromTray();
         until(L"!!document.querySelector('dialog[open]')", "no dirty exit guard");
-        clickButton(s, L"dialog[open] .gate-dialog-actions button:nth-child(2)");
+        clickButton(s.canvas, L"dialog[open] .gate-dialog-actions button:nth-child(2)");
         spin([&] { return !IsWindow(window); }, "keep draft and quit failed");
         doc["clipboard"] = "private IDataObject / HDROP, DIB, PNG";
     } catch (...) {
-        if (s.web && IsWindow(window)) {
+        if (s.canvas.web && IsWindow(window)) {
             doc["web"] = js(L"({errors:window.qaErrors,events:window.qaBridge?.slice(-20),text:document.body."
                             L"innerText.slice(-440)})");
-            snap(s, dir / "failure.png");
+            snap(s.canvas, dir / "failure.png");
             s.closing = true;
             DestroyWindow(window);
         }

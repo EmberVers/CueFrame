@@ -200,6 +200,19 @@ static json describe(const Peer& p) {
         info["state"] = "unresponsive";
     else if (state > 0 && state < std::size(names))
         info["state"] = names[state];
+    DWORD_PTR tools = 0;
+    if (p.modern && info["state"] != "unresponsive" &&
+        SendMessageTimeoutW(p.window, InstanceGate::inspect, 2, 0, SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 400,
+                            &tools) &&
+        (tools & InstanceGate::toolState)) {
+        info["tools"] = {{"settings", bool(tools & InstanceGate::settingsVisible)},
+                         {"history", bool(tools & InstanceGate::historyVisible)},
+                         {"board", bool(tools & InstanceGate::boardVisible)}};
+        // The board can finish opening between the two messages. Keep the
+        // idle state consistent with the newer visibility snapshot.
+        if (state == InstanceGate::bubble || state == InstanceGate::boardView)
+            info["state"] = (tools & InstanceGate::boardVisible) ? "board" : "bubble";
+    }
     // Report the side capture separately so the primary state and shortcut
     // routing remain useful while a user demonstrates a recording.
     if (w.observerTools && p.modern && info["state"] != "unresponsive" &&
@@ -254,7 +267,10 @@ static bool wake(const Peer& p, const string& ticket, bool asBubble, const fs::p
     DWORD_PTR accepted = 0;
     bool sent = SendMessageTimeoutW(p.window, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&data),
                                     SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 2500, &accepted) != 0;
-    raiseWindow(p);
+    // The owner activates the requested tool. Focusing its floating strip
+    // afterwards would steal focus from the board, editor or paste target.
+    if (board.empty() && (!sent || !accepted))
+        raiseWindow(p);
     return sent && accepted;
 }
 static bool retireWindow(const Peer& p, bool updating) {

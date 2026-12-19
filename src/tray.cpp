@@ -44,13 +44,11 @@ void Studio::removeTray() {
 HMENU Studio::trayMenu() const {
     HMENU menu = CreatePopupMenu();
     if (menu) {
-        AppendMenuW(menu, MF_STRING, UINT(TrayChoice::toggle), compact ? L"打开 CueFrame" : L"收起为气泡");
-        AppendMenuW(menu,
-                    MF_STRING | ((observer ? observer->saving() : !canStartObserver()) ? MF_GRAYED : 0),
+        AppendMenuW(menu, MF_STRING, UINT(TrayChoice::focus), L"找回气泡");
+        AppendMenuW(menu, MF_STRING | ((observer ? observer->saving() : !canStartObserver()) ? MF_GRAYED : 0),
                     UINT(TrayChoice::observe), observer ? L"结束旁拍" : L"拍摄 CueFrame");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu, MF_STRING | (canQuitFromTray() ? 0 : MF_GRAYED), UINT(TrayChoice::quit),
-                    L"退出 CueFrame");
+        AppendMenuW(menu, MF_STRING | (canQuitFromTray() ? 0 : MF_GRAYED), UINT(TrayChoice::quit), L"退出 CueFrame");
     }
     return menu;
 }
@@ -58,8 +56,17 @@ void Studio::trayChoice(TrayChoice choice) {
     if (closing || overlay || !IsWindow(hwnd))
         return;
     switch (choice) {
-    case TrayChoice::toggle:
-        revealLauncher(!compact);
+    case TrayChoice::focus:
+        activate("", true);
+        break;
+    case TrayChoice::history:
+        openLibrary();
+        break;
+    case TrayChoice::settings:
+        openSettings();
+        break;
+    case TrayChoice::board:
+        showBoard();
         break;
     case TrayChoice::observe:
         if (observer)
@@ -76,6 +83,25 @@ void Studio::trayChoice(TrayChoice choice) {
         break;
     }
     }
+}
+void Studio::bubbleMenu() {
+    if (closing || overlay || !IsWindowVisible(hwnd))
+        return;
+    bubbleTip.hide();
+    HMENU menu = CreatePopupMenu();
+    if (!menu)
+        return;
+    AppendMenuW(menu, MF_STRING, UINT(TrayChoice::history), L"本地素材");
+    AppendMenuW(menu, MF_STRING, UINT(TrayChoice::board), L"参考画板");
+    AppendMenuW(menu, MF_STRING, UINT(TrayChoice::settings), L"设置");
+    POINT at{};
+    GetCursorPos(&at);
+    SetForegroundWindow(hwnd);
+    auto choice = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, at.x, at.y, hwnd, nullptr);
+    DestroyMenu(menu);
+    PostMessageW(hwnd, WM_NULL, 0, 0);
+    if (choice)
+        trayChoice(static_cast<TrayChoice>(choice));
 }
 void Studio::trayAction(WPARAM wp, LPARAM lp) {
     if (!trayActive || closing)

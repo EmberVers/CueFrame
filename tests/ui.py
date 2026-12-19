@@ -1,26 +1,34 @@
 """Exercise the packaged web frontend with synthetic desktop and MCP bridges."""
 from pathlib import Path
-import json, subprocess, sys
+import io
+from PIL import Image
 from playwright.sync_api import sync_playwright
 base=Path(__file__).resolve().parents[1]
 plugin=base/'plugin'
 out=base/'build'/'ui'
 out.mkdir(parents=True,exist_ok=True)
 url=(plugin/'ui'/'Index.html').as_uri()
-def native(page):
+def mount(page,surface):
+    page.set_default_timeout(3500)
     page.add_init_script("""
     window.messages=[];
-    let feedback,selectionReplies=0;
+    let selectionReplies=0;
     window.chrome ||= {};
-    window.chrome.webview={addEventListener:(_,f)=>{feedback=f;window.recv=data=>f({data})},
-        postMessage:j=>{messages.push(j);
+    window.chrome.webview={addEventListener:(_,f)=>{window.recv=data=>f({data})},
+        postMessage:j=>{messages.push(structuredClone(j));
         if(j.action==='selectionChoice')document.documentElement.dataset.selectionReplies=String(++selectionReplies);
-        if(j.action==='ready')window.recv({event:'init',settings:{},devices:[{name:'测试麦克风',id:'demo'}],mode:'home',link:'demo'});}};
+        if(j.action==='ready')window.recv({event:'init',surface:'"""+surface+"""',settings:{},
+            devices:[{name:'测试麦克风',id:'demo'}],mode:'home',version:'0.6.0'});}};
     """)
     page.goto(url)
     assert page.evaluate('messages[0].action')=='ready'
-    assert page.locator('#titlebar h1').inner_text()=='CueFrame'
-    page.screenshot(path=out/'home.png')
+    assert page.locator('#home').is_hidden() and not page.locator('#expandBtn').count()
+    assert not page.locator('#compactBtn,#exitBtn').count()
+
+def recovery(page):
+    mount(page,'history')
+    page.evaluate("recv({event:'showTool',resume:true})")
+    assert not page.evaluate("messages.some(x=>x.action==='history')")
     for reply,decision in enumerate(['cancel','escape','discard'],1):
         page.evaluate("recv({event:'selectionPending'});recv({event:'selectionPending'})")
         dialog=page.locator('#pendingSelection')
@@ -38,32 +46,24 @@ def native(page):
         page.evaluate('messages.push({action:"checked"})')
     assert page.evaluate("messages.filter(x=>x.action==='selectionChoice').length")==3
     assert not page.evaluate("messages.some(x=>['capture','discard','test'].includes(x.action))")
+    page.close()
+
+def native(page):
+    mount(page,'settings')
+    page.evaluate("recv({event:'showTool'})")
+    assert page.locator('#titlebar h1').inner_text()=='CueFrame 设置'
+    assert page.locator('#titlebar button:visible').count()==1 and page.locator('#minBtn').is_visible()
+    assert page.locator('#backBtn').is_hidden() and page.locator('#bubble').is_hidden()
+    page.screenshot(path=out/'prefs.png')
+    page.get_by_role('treeitem',name='录制').click()
     page.get_by_role('radio',name='60',exact=True).click()
+    page.get_by_role('treeitem',name='声音').click()
     page.locator('input[data-key=system]').check()
-    page.get_by_role('button',name='录屏讲解').click()
     cfg=page.evaluate("messages.at(-1)")
-    assert cfg['action']=='capture' and cfg['settings']['fps']==60 and cfg['settings']['system'] and cfg['video']
-    assert page.get_by_role('radio',name='快捷键').count()==0 and not page.get_by_role('button',name='快捷键').count()
+    assert cfg['action']=='save' and cfg['settings']['fps']==60 and cfg['settings']['system']
     page.locator('#checkMic').click()
     page.evaluate("recv({event:'level',duration:1,input:0.01,out:0.2})")
     assert page.locator('#checkMic').inner_text().startswith('结束')
-    assert page.locator('#compactBtn,#exitBtn').count()==0
-    assert page.locator('#titlebar button.native').count()==1
-    assert page.locator('#minBtn').is_enabled() and page.locator('#minBtn').is_visible()
-    page.locator('#minBtn').click()
-    assert page.evaluate('messages.at(-1).action')=='minimize'
-    page.evaluate("recv({event:'compact',value:true})")
-    assert page.locator('#bubble').is_visible() and not page.locator('#studio').is_visible()
-    expand=page.get_by_role('button',name='展开面板',exact=True)
-    assert expand.get_attribute('aria-label')=='展开面板' and not expand.get_attribute('title')
-    assert expand.evaluate("""button=>{
-        const icon=document.createElement('template')
-        icon.innerHTML=Gate.icon('fit')
-        return button.querySelector('svg').isEqualNode(icon.content.firstElementChild)
-    }""")
-    expand.click()
-    assert page.evaluate('messages.at(-1)')=={'action':'compact','value':False}
-    page.evaluate("recv({event:'compact',value:false})")
     page.locator('#checkMic').click()
     assert page.evaluate('messages.at(-1).action')=='finishTest'
     page.evaluate("recv({event:'audition',duration:1.02,heard:true,max:0.01,peak:0.2,suggest:17})")
@@ -71,10 +71,16 @@ def native(page):
     page.screenshot(path=out/'audition.png',full_page=True)
     page.locator('#applyGain').click()
     assert page.evaluate('messages.at(-2).settings.gain')==17
-    page.locator('#settingsBtn').click()
-    page.screenshot(path=out/'prefs.png',full_page=True)
-    assert page.get_by_role('radio',name='快捷键').count()==1 and not page.get_by_role('button',name='快捷键').count()
-    page.get_by_role('radio',name='快捷键').click()
+    page.locator('#dismissTest').click()
+    page.locator('#checkMic').click()
+    page.locator('#minBtn').click()
+    assert page.evaluate('messages.at(-1).action')=='minimize'
+    page.evaluate("""recv({event:'hideTool'});
+        recv({event:'audition',duration:.42,heard:true,max:.01,peak:.2,suggest:17});
+        recv({event:'showTool',tab:''})""")
+    assert page.locator('#comparison').is_visible() and '0.4' in page.locator('#diagnosis').inner_text()
+    assert page.locator('#prefTabs [aria-label="快捷键"]').count()==1
+    page.get_by_role('treeitem',name='快捷键').click()
     page.locator('#idleKeys [aria-pressed]').first.click()
     assert page.evaluate('messages.at(-1).action')=='listenKeys'
     before=page.evaluate("messages.filter(m=>m.action==='capture').length")
@@ -87,33 +93,67 @@ def native(page):
     assert page.locator('#shotKey').inner_text()=='PNG'
     assert '独立窗口' in page.locator('#keyScope').inner_text()
     assert page.locator('#notice').is_visible()
-    page.get_by_role('radio',name='声音').click()
+    page.get_by_role('treeitem',name='声音').click()
     assert page.locator('#permission').is_hidden() and page.locator('#notice').is_hidden()
-    page.locator('#backBtn').click()
-    assert not page.locator("#home").is_hidden()
-    page.set_viewport_size({'width':330,'height':560})
-    # Narrow home with a linked panel.
-    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
-    page.screenshot(path=out/'narrow.png')
+    page.evaluate("recv({event:'showTool',tab:'audioTab',message:'请连接麦克风并刷新'})")
+    assert page.locator('#notice').is_visible() and page.locator('#audioTab').is_visible()
+    page.evaluate("recv({event:'devices',devices:[{id:'mic',name:'麦克风'}]})")
+    assert page.locator('#notice').is_hidden()
     page.locator('#dismissTest').click()
+    page.get_by_role('treeitem',name='快捷键').click()
     page.evaluate("""recv({event:'bindings',keys:[{vk:134,label:'Ctrl+Shift+Alt+F23'},
         {vk:135,label:'Ctrl+Shift+Alt+F24'}]})""")
-    for w in (330,350,381,414):
+    for w in (330,350,381,414,500,670):
         page.set_viewport_size({'width':w,'height':452})
-        assert page.evaluate("""[...document.querySelectorAll('.main-action span')].every(
-            e=>e.getBoundingClientRect().right+6<=e.parentElement.getBoundingClientRect().right &&
-            e.getBoundingClientRect().bottom<=e.parentElement.getBoundingClientRect().bottom)""")
+        kind='radio' if w<500 else 'treeitem'
+        page.get_by_role(kind,name='快捷键').wait_for()
+        assert page.locator('#prefTabs [aria-label="快捷键"]').count()==1
+        assert page.locator('#keyTab').is_visible()
+        assert page.evaluate("""document.documentElement.scrollWidth<=innerWidth &&
+            [...document.querySelectorAll('#keyTab button')].every(e=>{
+              const r=e.getBoundingClientRect();
+              return r.x>=0 && r.right<=innerWidth && r.bottom<=innerHeight;
+            })""")
         page.screenshot(path=out/f'long{w}.png')
-    page.evaluate("recv({event:'toast',text:'合成提示'});recv({event:'compact',value:true})")
+    page.get_by_role('treeitem',name='存储').click()
+    page.locator('#openLibrary').click()
+    assert page.evaluate('messages.at(-1).action')=='openHistory'
+    page.evaluate("recv({event:'toast',text:'合成提示'});recv({event:'hideTool'})")
     assert page.locator('#toast').is_hidden()
+    page.close()
+    return cfg['settings']
+
+def bubble(page,settings,dpi):
+    mount(page,'bubble')
+    assert page.locator('#bubble').is_visible() and page.locator('#studio').is_hidden()
+    assert page.locator('#bubble button').evaluate_all("bs=>bs.map(b=>b.getAttribute('aria-label'))")==[
+        '截图标注','录屏讲解','参考画板','设置']
     page.evaluate("recv({event:'toast',text:'收起后提示'})")
     assert page.locator('#toast').is_hidden()
-    page.set_viewport_size({'width':133,'height':37})
+    shot=page.screenshot(path=out/f'bubble-{dpi}.png',omit_background=True)
+    # All four corners are genuinely transparent. The border must continue
+    # across the top/bottom/left/right centres with an antialiased transition.
+    alpha=Image.open(io.BytesIO(shot)).getchannel('A')
+    w,h=alpha.size
+    for x,y in [(0,0),(w-1,0),(0,h-1),(w-1,h-1)]:
+        assert alpha.getpixel((x,y))==0
+        corner=alpha.crop((min(x,w-12),min(y,h-12),min(x,w-12)+12,min(y,h-12)+12))
+        assert any(corner.histogram()[1:-1])
+    for x,y in [(w//2,0),(w//2,h-1),(0,h//2),(w-1,h//2)]:
+        assert alpha.getpixel((x,y))>0,(dpi,x,y)
     assert page.evaluate("""[...document.querySelectorAll('#bubble button,#drag')].every(el=>{
         const r=el.getBoundingClientRect()
-        return r.x>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&r.height>=25&&r.width>=15
+        return r.x>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&r.height>=25&&r.width>=15&&
+          el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
     })""")
+    if dpi!=1:
+        page.close()
+        return
+    page.mouse.move(-20,-20)
+    page.wait_for_timeout(3250)
+    assert page.locator('#bubble').evaluate("b=>Number(getComputedStyle(b).opacity)") == .78
     page.locator('#bubble [data-act=video]').hover()
+    assert page.locator('#bubble').evaluate("b=>Number(getComputedStyle(b).opacity)") == 1
     page.wait_for_timeout(150)
     assert not page.evaluate("messages.some(m=>m.action==='bubbleTip'&&m.label)")
     page.wait_for_timeout(400)
@@ -122,34 +162,47 @@ def native(page):
     assert not page.locator('[role=tooltip]:visible').count()
     page.keyboard.press('Escape')
     assert page.evaluate('messages.at(-1)')=={'action':'bubbleTip'}
-    assert page.locator('#bubble').is_visible()
-    page.screenshot(path=out/'bubble.png')
+    page.locator('#bubbleSettings').click()
+    assert page.evaluate('messages.at(-1).action')=='openSettings'
+    page.locator('#bubbleBoard').click()
+    assert page.evaluate('messages.at(-1)')==dict(action='board',op='show',name='')
+    page.locator('#bubbleBoard').click(button='right')
+    assert page.evaluate('messages.at(-1).action')=='bubbleMenu'
+    assert page.locator('#bubble').is_visible() and page.locator('#studio').is_hidden()
+    page.evaluate("cfg=>recv({event:'preferences',settings:cfg,days:7})",settings)
     page.locator('#bubble [data-act=shot]').click()
     assert page.evaluate("messages.at(-1).action==='capture'&&!messages.at(-1).video")
     page.locator('#bubble [data-act=video]').click()
+    assert page.evaluate("messages.at(-1)")==dict(action='capture',video=True,settings=settings)
+    before=page.locator('#drag').bounding_box()
+    page.evaluate("recv({event:'copied'})")
+    assert page.locator('#drag svg').is_visible() and page.locator('#drag').bounding_box()==before
+    page.mouse.move(0,0)
+    page.screenshot(path=out/'bubble-copied.png',omit_background=True)
+    page.locator('#drag svg').wait_for(state='detached')
+    page.evaluate("recv({event:'shortcut',video:true})")
     assert page.evaluate("messages.at(-1).action==='capture'&&messages.at(-1).video")
     page.evaluate("recv({event:'devices',devices:[]})")
     page.locator('#bubble [data-act=video]').click()
-    assert page.evaluate("messages.at(-1)") == {'action':'compact','value':False}
-    page.evaluate("recv({event:'compact',value:false})")
-    assert page.locator('#notice').is_visible() and page.locator('#audioTab').is_visible()
+    event=page.evaluate("messages.at(-1)")
+    assert event['action']=='openSettings' and event['tab']=='audioTab' and '麦克风' in event['message']
+    # The assistant's one-shot mute must not change subsequent local recordings.
+    page.evaluate("""cfg=>recv({event:'init',surface:'bubble',mode:'video',link:'once',
+        settings:{...cfg,mic:true},devices:[{id:'test',name:'test'}],launchSettings:{...cfg,mic:false}})""",settings)
+    assert page.evaluate("messages.at(-1).action==='capture'&&!messages.at(-1).settings.mic&&messages.at(-1).launch==='once'")
+    page.locator('#bubble [data-act=video]').click()
+    assert page.evaluate("messages.at(-1).action==='capture'&&messages.at(-1).settings.mic&&!messages.at(-1).launch")
+    assert not page.evaluate("messages.some(m=>m.action==='compact')")
+    assert page.locator('#bubble').is_visible() and page.locator('#studio').is_hidden()
     page.close()
-def updates(page):
-    page.set_default_timeout(3000)
-    page.add_init_script("""
-    window.messages=[];
-    window.chrome ||= {};
-    window.chrome.webview={addEventListener:(_,f)=>{window.recv=data=>f({data})},
-      postMessage:j=>{messages.push(j);
-        if(j.action==='ready')recv({event:'init',version:'0.5.0',settings:{},devices:[],mode:'home'})}}
-    """)
-    page.goto(url)
+
+def updates(page,strip):
+    mount(page,'settings')
     def status(phase,version='',percent=0,error='',local=False):
         page.evaluate("event=>recv(event)",dict(event='update',phase=phase,available=version,
                                                 automatic=True,progress=percent,error=error,local=local,development=local))
     status('idle')
-    page.locator('#settingsBtn').click()
-    page.get_by_role('radio',name='更新',exact=True).click()
+    page.get_by_role('treeitem',name='更新',exact=True).click()
     page.get_by_role('button',name='检查更新',exact=True).click()
     assert page.evaluate("messages.at(-1)")=={'action':'checkUpdate'}
     status('checking')
@@ -171,12 +224,13 @@ def updates(page):
     assert page.locator('#localChannel').is_visible()
     page.screenshot(path=out/'settings-local-update.png')
     status('current')
-    page.evaluate("recv({event:'compact',value:true})")
-    page.set_viewport_size({'width':133,'height':37})
-    assert page.locator('#bubble button').count()==3 and not page.locator('#bubbleUpdate').count()
+    page.close()
+    page=strip
+    mount(page,'bubble')
+    assert page.locator('#bubble button').count()==4 and not page.locator('#bubbleUpdate').count()
     status('available','0.5.1')
     w=page.evaluate("messages.filter(m=>m.action==='bubbleSize').at(-1).width")
-    assert 155<=w<=178,w
+    assert w==198,w
     page.set_viewport_size({'width':w,'height':37})
     assert page.evaluate("""[...document.querySelectorAll('#bubble button,#drag')].every(el=>{
         const r=el.getBoundingClientRect()
@@ -205,8 +259,8 @@ def updates(page):
     button.click()
     assert page.evaluate("messages.at(-1)")==dict(action='installUpdate')
     status('current')
-    assert page.evaluate("messages.filter(m=>m.action==='bubbleSize').at(-1).width")==133
-    assert page.locator('#bubble button').count()==3
+    assert page.evaluate("messages.filter(m=>m.action==='bubbleSize').at(-1).width")==166
+    assert page.locator('#bubble button').count()==4
     assert not page.evaluate("messages.some(m=>['capture','test','historyClean','historyDelete'].includes(m.action))")
     page.close()
 
@@ -225,7 +279,7 @@ def gate_settings(page):
     window.chrome.webview={
       addEventListener:(_,fn)=>{window.recv=data=>fn({data})},
       postMessage:j=>{messages.push(structuredClone(j));if(j.action==='ready')recv({
-        event:'init',settings:{},devices:[{id:'test',name:'测试麦克风'},{id:'speaker',name:'USB Device'}],mode:'home'
+        event:'init',surface:'settings',settings:{},devices:[{id:'test',name:'测试麦克风'},{id:'speaker',name:'USB Device'}],mode:'home'
       })}
     }""")
     page.goto(url)
@@ -242,7 +296,6 @@ def gate_settings(page):
         assert page.evaluate("""document.documentElement.scrollWidth<=innerWidth &&
             document.documentElement.scrollHeight<=innerHeight""")
     fits()
-    page.locator('#settingsBtn').click()
     page.locator('#device').click()
     page.locator('[popover]:popover-open input').first.fill('USB')
     page.get_by_role('option',name='USB Device').click()
@@ -287,7 +340,7 @@ def gate_settings(page):
     volume.press('End')
     assert writes()[-1]['systemVolume']==100
     fits()
-    page.get_by_role('radio',name='录制',exact=True).click()
+    page.get_by_role('treeitem',name='录制',exact=True).click()
     page.locator('#maxEdge').click()
     page.get_by_role('option',name='原始尺寸优先').click()
     assert writes()[-1]['maxEdge']==0
@@ -297,20 +350,23 @@ def gate_settings(page):
     page.screenshot(path=out/'record-prefs.png')
     page.locator('label[for=cursor]').click()
     assert writes()[-1]['cursor']==False
+    page.get_by_role('treeitem',name='存储').click()
     page.locator('#days').click()
     page.get_by_role('option',name='30 天后',exact=True).click()
     assert page.evaluate("messages.at(-1)")==dict(action='days',days=30)
     page.evaluate("recv({event:'days',value:30})")
     assert page.locator('#days').inner_text()=='30 天后'
     fits()
-    page.get_by_role('radio',name='快捷键').click()
+    page.get_by_role('treeitem',name='快捷键').click()
     page.locator('#idleKeys [aria-pressed]').first.click()
     page.keyboard.press('Escape')
     assert page.evaluate('messages.at(-1)')==dict(action='listenKeys',value=False)
     assert page.locator('#keyTab').is_visible()
     fits()
     page.keyboard.press('Escape')
-    assert page.locator('#home').is_visible()
+    assert page.evaluate('messages.at(-1).action')=='minimize'
+    assert page.locator('#home').is_hidden()
+    page.evaluate("recv({event:'showTool',tab:'videoTab'})")
     assert page.locator('#micInfo').inner_text()=='+11 dB'
     page.get_by_role('radio',name='高清').click()
     assert writes()[-1]['quality']==2
@@ -320,15 +376,9 @@ def gate_settings(page):
     page.close()
 
 def history(page, touch=False):
-    page.add_init_script("""
-    window.messages=[];
-    window.chrome ||= {};
-    window.chrome.webview={addEventListener:(_,f)=>{window.recv=data=>f({data})},
-      postMessage:j=>{messages.push(j);
-        if(j.action==='ready')recv({event:'init',settings:{},devices:[],mode:'home'})}}
-    """)
-    page.goto(url)
-    page.set_default_timeout(3000)
+    mount(page,'history')
+    page.evaluate("recv({event:'showTool'})")
+    assert page.evaluate('messages.at(-1).action')=='history'
     saved=dict(name='CueFrame-20261213-033419-0a9bf76b.mp4',video=True,pinned=True,bytes=313824,revision='old')
     def show(items,changed='',cleanup=None):
         page.evaluate("payload=>recv(payload)",dict(event='history',items=items,changed=changed,cleanup=cleanup))
@@ -460,24 +510,37 @@ def history(page, touch=False):
         page.get_by_role('button',name=label,exact=True).click()
         assert page.evaluate('messages.at(-1).action')=='copy'
         assert page.locator('dialog[open]').count()==0
-    page.evaluate("recv({event:'copied'})")
-    assert page.locator('#home').is_visible() and page.locator('#preview').is_hidden()
-    assert not page.locator('dialog[open]').count()
+    before=page.evaluate('messages.length')
+    page.evaluate("recv({event:'hideTool'});recv({event:'showTool',resume:true})")
+    assert page.locator('#preview').is_visible() and page.evaluate('messages.length')==before
+    page.locator('#backBtn').click()
+    assert page.evaluate('messages.at(-1).action')=='history'
+    show([saved])
+    assert page.locator('#history').is_visible() and page.locator('#preview').is_hidden()
+    assert page.locator('#backBtn').is_hidden() and not page.locator('dialog[open]').count()
+    page.evaluate('info=>recv(info)',dict(info,draft=True))
+    page.locator('#retry').click()
+    page.locator('#decision').get_by_role('button',name='丢弃').click()
+    assert page.evaluate('messages.at(-1).action')=='discard'
+    page.evaluate("recv({event:'discarded'})")
+    assert page.evaluate('messages.at(-1).action')=='capture'
+    assert page.locator('#preview').is_hidden() and page.locator('#history').is_visible()
     page.close()
 
 with sync_playwright() as pw:
     b=pw.chromium.launch(channel='chrome',headless=True)
     errors=[]
-    p=b.new_page(viewport={'width':414,'height':452})
-    p.on('pageerror',lambda exc:errors.append(str(exc)))
-    native(p)
-    offer=b.new_page(viewport={'width':414,'height':452})
-    offer.on('pageerror',lambda exc:errors.append(str(exc)))
-    updates(offer)
-    fields=b.new_page(viewport={'width':414,'height':452})
-    fields.set_default_timeout(3000)
-    fields.on('pageerror',lambda exc:errors.append(str(exc)))
-    gate_settings(fields)
+    def window(width=670,height=482,dpi=1):
+        p=b.new_page(viewport={'width':width,'height':height},device_scale_factor=dpi)
+        p.set_default_timeout(3500)
+        p.on('pageerror',lambda exc:errors.append(str(exc)))
+        return p
+    recovery(window(460,510))
+    settings=native(window())
+    for dpi in (1,1.25,1.5,2):
+        bubble(window(166,37,dpi),settings,dpi)
+    updates(window(),window(166,37))
+    gate_settings(window())
     for width,touch in [(330,True),(414,False)]:
         h=b.new_page(viewport={'width':width,'height':452},has_touch=touch)
         h.on('pageerror',lambda exc:errors.append(str(exc)))
