@@ -69,7 +69,20 @@
       searchable:false,onChange:v=>changed(key,v)}));
   }
   function createFields(){
-    for(const [key,label] of [['mic','麦克风'],['system','系统声音'],['enhance','人声增强'],['follow','跟随选中窗口'],['cursor','录制鼠标指针']]){
+    // The assistant panel keeps its compact audio rows. Desktop settings use
+    // the same switches in dedicated rows, with a separate audition action.
+    if(native){
+      for(const key of ['mic','system']){
+        const title=$(key+'Title'),row=$(key+'Row');
+        row.querySelector('label').textContent='启用'+title.textContent;
+        title.parentElement.after(row);
+      }
+      $('testSlot').append($('checkMic'));
+      $('testRow').after($('testing'));
+      $('videoTab').prepend($('picture'));
+    }
+    for(const key of ['mic','system','enhance','follow','cursor']){
+      const label=document.querySelector('label[for="'+key+'"]').textContent;
       mount(key,Gate.Switch({key,label,value:settings[key],onChange:v=>changed(key,v)}));
     }
     choices('录制帧率','fps',[15,30,45,60].map(n=>[n,String(n)]));
@@ -85,16 +98,6 @@
     mount('days',Gate.ComboBox({label:'自动清理',value:days,searchable:false,
       options:[1,3,7,14,30,90].map(value=>({value,label:value+' 天后'})),onChange:n=>post('days',{days:n})}));
     if(!native)return;
-    // The assistant panel uses ordinary rows. On desktop keep the associated
-    // labels in the headings and the interactive controls outside them.
-    for(const key of ['mic','system']){
-      const [label,controls]=$(key+'Row').children;
-      const heading=$(key+'Title');
-      heading.append(label);
-      heading.after(controls);
-    }
-    $('micTitle').parentElement.after($('testing'));
-    $('videoTab').prepend($('picture'));
     view.textButton('openLibrary','本地素材','library').onclick=()=>post('openHistory');
     const items=[['audioTab','声音','wave'],['videoTab','录制','inspect'],['keyTab','快捷键','shortcuts'],
       ['storageTab','存储','folder'],['updateTab','更新','download']].map(([id,name,type])=>({id,name,type}));

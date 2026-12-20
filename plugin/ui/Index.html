@@ -92,14 +92,15 @@
     <nav id="prefTabs" aria-label="设置分类"></nav>
     <div id="audioTab" class="pane">
       <div class="properties">
-        <header class="section-title" data-icon="cf-mic"><h2 id="micTitle"></h2></header>
+        <header class="section-title" data-icon="cf-mic"><h2 id="micTitle">麦克风</h2></header>
         <div class="setting"><div>输入设备</div><div class="value"><div id="deviceSlot"></div><span id="refresh"></span></div></div>
+        <div class="inset"><span id="permission" hidden></span></div>
         <div class="setting"><div>增益</div><div id="gainSlot" class="value"></div></div>
         <div class="setting"><label for="enhance">人声增强</label><div class="value channel"><span id="enhance"></span></div></div>
-        <div class="inset"><span id="permission" hidden></span></div>
+        <div class="setting" id="testRow"><div>录音测试</div><div class="value" id="testSlot"></div></div>
       </div>
       <div class="properties">
-        <header class="section-title" data-icon="cf-speaker"><h2 id="systemTitle"></h2></header>
+        <header class="section-title" data-icon="cf-speaker"><h2 id="systemTitle">系统声音</h2></header>
         <div class="setting"><div>音量</div><div id="systemVolumeSlot" class="value"></div></div>
       </div>
     </div>
@@ -120,9 +121,13 @@
     </div>
     <div id="updateTab" class="pane" hidden>
       <div class="properties">
-        <header class="section-title" data-icon="download"><h2>软件更新</h2><span id="localChannel" hidden>本地开发已开启</span><div class="spacer"></div><span id="releaseNotes"></span></header>
+        <header class="section-title" data-icon="download"><h2>软件更新</h2></header>
         <div class="update-state">
-          <div class="update-info"><strong id="appVersion">CueFrame</strong><small id="updateStatus" role="status"></small></div>
+          <div class="update-info">
+            <div class="update-version"><strong id="appVersion">CueFrame</strong><span id="releaseNotes"></span></div>
+            <small id="localChannel" hidden>本地开发已开启</small>
+            <small id="updateStatus" role="status"></small>
+          </div>
           <span id="updateAction"></span>
         </div>
         <div class="setting"><label for="autoUpdate">自动检查</label><div class="value channel"><span id="autoUpdate"></span></div></div>

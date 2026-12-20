@@ -265,6 +265,8 @@ def updates(page,strip):
     assert page.locator('#updateStatus').inner_text()=='本地开发版 1.2.3'
     assert page.locator('#localChannel').is_visible()
     page.screenshot(path=out/'settings-local-update.png')
+    page.locator('#releaseNotes').click()
+    assert page.evaluate("messages.at(-1)")==dict(action='releaseNotes')
     status('current')
     page.close()
     page=strip
@@ -317,7 +319,8 @@ def settings_headings(page):
             assert pane.get_by_role('heading',level=2).count()==count
             rows=pane.locator('.properties > header').evaluate_all("""bars=>bars.map(bar=>{
                 const title=bar.querySelector('h2'),icon=bar.querySelector(':scope>svg');
-                const text=title.querySelector('label')||title, style=getComputedStyle(text);
+                const style=getComputedStyle(title);
+                if(bar.children.length!==2 || title.children.length)throw Error('Interactive group heading: '+title.textContent);
                 const r=bar.getBoundingClientRect(),g=icon.getBoundingClientRect();
                 return [r.height,g.x-r.x,g.width,g.height,title.getBoundingClientRect().x-r.x,
                         style.fontSize,style.fontWeight,style.lineHeight,style.color]
@@ -327,13 +330,26 @@ def settings_headings(page):
             edges.extend(pane.get_by_role('switch').evaluate_all("els=>els.map(e=>e.getBoundingClientRect().right)"))
         assert all(row==headers[0] for row in headers),headers
         assert len(edges)==6 and max(edges)-min(edges)<1,edges
-        assert page.locator('#micTitle').inner_text()=='麦克风'
-        assert page.locator('#systemTitle').inner_text()=='系统声音'
-    for key in ('mic','system'):
-        control=page.locator('#'+key)
-        before=control.is_checked()
-        page.locator(f'label[for={key}]').click()
-        assert control.is_checked()!=before and page.locator('#checkMic').is_disabled()
+        for key,name in [('mic','麦克风'),('system','系统声音')]:
+            title=pane.get_by_role('heading',name=name,exact=True)
+            control=pane.get_by_role('switch',name='启用'+name,exact=True)
+            assert pane.locator(f'header + #{key}Row #{key}').is_visible()
+            before=control.is_checked()
+            title.click()
+            assert control.is_checked()==before
+            label=pane.locator(f'label[for={key}]')
+            label.click()
+            assert control.is_checked()!=before
+            assert pane.locator('#checkMic').is_disabled()==(key=='mic')
+            label.click()
+            assert control.is_checked()==before
+        assert pane.locator('#testRow #checkMic').is_enabled()
+        assert pane.evaluate('e=>e.scrollWidth<=e.clientWidth && e.scrollHeight<=e.clientHeight')
+    page.locator('#checkMic').click()
+    assert page.locator('#testing').is_visible()
+    page.locator('#micRow label').click()
+    assert page.evaluate("messages.slice(-2).map(m=>m.action)")==['cancelTest','save']
+    assert page.locator('#testing').is_hidden() and page.locator('#checkMic').is_disabled()
     page.close()
 
 def gate_settings(page):
