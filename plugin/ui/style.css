@@ -56,24 +56,29 @@ body::-webkit-scrollbar-thumb{background:var(--border);border-radius:var(--contr
   .main-action:hover .art{transform:translateY(calc(-1 * var(--wire-width)))}
 }
 .section-title,.history-head,.sample-meta,.ab,.file,.setting,.channel,.meters label,#transport,.key-field{display:flex;align-items:center;gap:var(--gap);min-width:0}
-.section-title,.file h2,.ticket h2{margin:0;color:var(--ink-strong);font:var(--font-title)}
+h2.section-title,.file h2,.ticket h2{margin:0;color:var(--ink-strong);font:var(--font-title)}
 .section-title{height:var(--row-height);padding-inline:var(--panel-inset);background:var(--surface-hover-related);border-block-end:var(--rule-width) solid var(--divider)}
-.section-title svg{color:var(--accent)}
+.section-title>svg{color:var(--accent);width:var(--icon-size);height:var(--icon-size);flex:none}
+.section-title>h2{margin:0;min-width:0;color:var(--ink);font:var(--font-title)}
+.section-title>h2:has(label){flex:1;align-self:stretch}
+.section-title label{height:100%;display:flex;align-items:center;cursor:pointer}
 small,.sample-meta,.meters,#fileInfo{font:var(--font-caption);color:var(--muted)}
+.properties{--group-inset:var(--panel-inset)}
+.properties>.section-title{padding-inline:var(--group-inset)}
 .properties+.properties{border-top:var(--rule-width) solid var(--divider)}
 .setting{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);min-height:var(--row-height);gap:0;border-block-end:var(--rule-width) solid var(--divider);color:var(--row-ink)}
-.setting:last-child{border-block-end:0}
-.setting>label,.setting>div:first-child,.key-title{padding-inline:var(--panel-inset) var(--space);overflow-wrap:anywhere}
+.setting:last-child,.setting:has(+.inset #permission[hidden]){border-block-end:0}
+.setting>label,.setting>div:first-child,.key-title{padding-inline:var(--group-inset) var(--space);overflow-wrap:anywhere}
 .setting>label{cursor:pointer;align-self:stretch;display:flex;align-items:center}
 .setting small{margin-inline-start:var(--space)}
-.setting .value,.key-field{display:flex;align-items:center;min-width:0;padding:var(--space) var(--panel-inset);
-  min-height:var(--row-height);align-self:stretch;border-inline-start:var(--rule-width) solid var(--divider)}
+.setting .value,.key-field{display:flex;align-items:center;min-width:0;padding:var(--gate-p) var(--group-inset);
+  align-self:stretch;border-inline-start:var(--rule-width) solid var(--divider)}
 .setting:hover{background:var(--surface-hover-related)}
 .channel{justify-content:flex-end}
 .channel small{margin:0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #micInfo.missing,.conflict{color:var(--danger)}
 #soundBox .setting{grid-template-columns:minmax(0,1fr) minmax(0,2fr)}
-#testing{padding:var(--gap) var(--panel-inset);background:var(--chrome);border-block-end:var(--rule-width) solid var(--divider)}
+#testing{padding:var(--gap) var(--group-inset);background:var(--chrome);border-block-end:var(--rule-width) solid var(--divider)}
 #home:has(#testing:not([hidden])) #picture{display:none}
 #home:has(#testing:not([hidden])) .targets{height:auto}
 #home:has(#testing:not([hidden])) .main-action{height:calc(var(--row-height) * 2 + var(--panel-inset))}
@@ -97,9 +102,6 @@ body[data-surface=settings] #studio{display:flex;flex-direction:column;height:10
 #prefTabs{display:flex;flex:none;min-height:0;width:clamp(calc(4 * var(--gate-g)),23vw,calc(6 * var(--gate-g)));
   border-inline-end:var(--rule-width) solid var(--divider)}
 .pane{min-width:0;flex:1;overflow:auto;scrollbar-width:thin}
-#audioTab :is(#micRow,#systemRow){background:var(--surface-hover-related)}
-#audioTab :is(#micRow,#systemRow)>label{font:var(--font-title);color:var(--ink-strong)}
-#audioTab :is(#micRow,#systemRow) .value{border-inline-start:0}
 #audioTab #micInfo:not(.missing),#audioTab #systemInfo{display:none}
 #deviceSlot{flex:1;min-width:0}
 #deviceSlot+#refresh{flex:none}
@@ -166,7 +168,7 @@ body:not(.watching) #restoreVideo{display:none}
 @keyframes cue-probe{to{transform:rotate(1turn)}}
 @media(prefers-reduced-motion:reduce){#bubbleRecognize[aria-busy=true]::after{animation:none}}
 #bubbleUpdate.fetching{opacity:1;background:linear-gradient(to top,var(--signal-low) var(--downloaded),transparent var(--downloaded))}
-.update-state{display:flex;align-items:center;justify-content:space-between;gap:var(--gap);padding:var(--panel-inset);
+.update-state{display:flex;align-items:center;justify-content:space-between;gap:var(--gap);padding:var(--panel-inset) var(--group-inset);
   border-bottom:var(--rule-width) solid var(--divider)}
 .update-info{display:grid;gap:var(--space);min-width:0;overflow-wrap:anywhere}
 .update-info strong{font:var(--font-title);color:var(--ink-strong)}
@@ -174,7 +176,6 @@ body:not(.watching) #restoreVideo{display:none}
 #localChannel{font:var(--font-caption);color:var(--ink-subtle)}
 #updateStatus.fault{color:var(--danger)}
 #updateAction{flex:none}
-#updateTab .setting{grid-template-columns:1fr auto}
 /* Use the full hit target. Spend the remaining space on the floating insets. */
 #bubble{display:grid;place-items:center;grid-template-columns:max-content;justify-content:center;height:100dvh;--toolbar-control-height:var(--field-hit);
   --toolbar-gap:var(--gate-p);--toolbar-float-inset:var(--gate-p);--toolbar-float-shadow:none}
@@ -189,10 +190,9 @@ body:not(.watching) #restoreVideo{display:none}
   @keyframes cue-idle{from{opacity:1}to{opacity:.78}}
 }
 @media(max-width:390px){
-  .setting .value,.key-field{padding-inline:var(--gap)}
+  .properties{--group-inset:var(--gap)}
   .history-thumb{width:calc(2 * var(--field-height))}
   .history-open{padding-left:var(--gap);gap:var(--button-gap)}
-  #micRow{column-gap:0}
 }
 @media(max-width:350px){
   #titlebar{gap:var(--wire-width);padding-inline-start:var(--gap)}
@@ -201,17 +201,14 @@ body:not(.watching) #restoreVideo{display:none}
   #titlebar h1{font:var(--font-title);margin:0}
   .main-action strong{font:var(--font-title)}
   #keyTab .setting{grid-template-columns:minmax(0,2fr) minmax(0,5fr)}
-  .key-field{padding-inline:var(--space)}
   .channel{gap:var(--space)}
-  .setting .value{padding-inline:var(--space)}
-  .setting>label,.setting>div:first-child{padding-inline:var(--gap) var(--space)}
+  .key-field,.setting .value{padding-inline-start:var(--space)}
   .setting small{margin-inline-start:0}
 }
 @media(max-height:430px){
   #titlebar{min-height:var(--bar-height)}
   .main-action{height:calc(var(--row-height) * 2 + var(--panel-inset))}
   .main-action .art{height:var(--tool-size)}
-  .section-title{height:var(--tool-size)}
 }
 
 

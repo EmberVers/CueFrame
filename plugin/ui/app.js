@@ -85,11 +85,15 @@
     mount('days',Gate.ComboBox({label:'自动清理',value:days,searchable:false,
       options:[1,3,7,14,30,90].map(value=>({value,label:value+' 天后'})),onChange:n=>post('days',{days:n})}));
     if(!native)return;
-    // Share the primary controls with the assistant panel. Only the desktop
-    // settings WebView moves them into the matching property groups.
-    const [mic,system]=$('audioTab').children;
-    mic.prepend($('micRow'),$('testing'));
-    system.prepend($('systemRow'));
+    // The assistant panel uses ordinary rows. On desktop keep the associated
+    // labels in the headings and the interactive controls outside them.
+    for(const key of ['mic','system']){
+      const [label,controls]=$(key+'Row').children;
+      const heading=$(key+'Title');
+      heading.append(label);
+      heading.after(controls);
+    }
+    $('micTitle').parentElement.after($('testing'));
     $('videoTab').prepend($('picture'));
     view.textButton('openLibrary','本地素材','library').onclick=()=>post('openHistory');
     const items=[['audioTab','声音','wave'],['videoTab','录制','inspect'],['keyTab','快捷键','shortcuts'],

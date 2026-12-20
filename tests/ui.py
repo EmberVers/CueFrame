@@ -306,6 +306,36 @@ def updates(page,strip):
     assert not page.evaluate("messages.some(m=>['capture','test','historyClean','historyDelete'].includes(m.action))")
     page.close()
 
+def settings_headings(page):
+    mount(page,'settings')
+    for width in (670,330):
+        page.set_viewport_size(dict(width=width,height=482))
+        headers,edges=[],[]
+        for tab,count in [('录制',2),('快捷键',2),('存储',1),('更新',1),('声音',2)]:
+            page.get_by_role('radio' if width<500 else 'treeitem',name=tab,exact=True).click()
+            pane=page.locator('#prefs .pane:visible')
+            assert pane.get_by_role('heading',level=2).count()==count
+            rows=pane.locator('.properties > header').evaluate_all("""bars=>bars.map(bar=>{
+                const title=bar.querySelector('h2'),icon=bar.querySelector(':scope>svg');
+                const text=title.querySelector('label')||title, style=getComputedStyle(text);
+                const r=bar.getBoundingClientRect(),g=icon.getBoundingClientRect();
+                return [r.height,g.x-r.x,g.width,g.height,title.getBoundingClientRect().x-r.x,
+                        style.fontSize,style.fontWeight,style.lineHeight,style.color]
+            })""")
+            assert len(rows)==count and all(row[2]==row[3]>0 for row in rows)
+            headers.extend(rows)
+            edges.extend(pane.get_by_role('switch').evaluate_all("els=>els.map(e=>e.getBoundingClientRect().right)"))
+        assert all(row==headers[0] for row in headers),headers
+        assert len(edges)==6 and max(edges)-min(edges)<1,edges
+        assert page.locator('#micTitle').inner_text()=='麦克风'
+        assert page.locator('#systemTitle').inner_text()=='系统声音'
+    for key in ('mic','system'):
+        control=page.locator('#'+key)
+        before=control.is_checked()
+        page.locator(f'label[for={key}]').click()
+        assert control.is_checked()!=before and page.locator('#checkMic').is_disabled()
+    page.close()
+
 def gate_settings(page):
     page.add_init_script("""
     // Observe the real module and its memory without replacing any export.
@@ -582,6 +612,7 @@ with sync_playwright() as pw:
     for dpi in (1,1.25,1.5,2):
         bubble(window(198,37,dpi),settings,dpi)
     updates(window(),window(198,37))
+    settings_headings(window())
     gate_settings(window())
     for width,touch in [(330,True),(414,False)]:
         h=b.new_page(viewport={'width':width,'height':452},has_touch=touch)
