@@ -21,6 +21,8 @@ class InstanceGate {
     // inspect(2) reports independent, visible tools. Old hosts ignore wp=2 and
     // return their ordinary State, so a tool mask must have its own marker.
     static constexpr LRESULT toolState = 0x100, settingsVisible = 1, historyVisible = 2, boardVisible = 4;
+    // Report registration separately from the saved chord. No clipboard data crosses IPC.
+    static constexpr LRESULT linkState = 0x200, linkBound = 0x400, linkBusy = 0x800;
     static constexpr UINT trayId = 101;
     enum State : LRESULT {
         unknown,

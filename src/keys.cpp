@@ -39,26 +39,44 @@ wstring Binding::caption() const {
         out.push_back(wchar_t(vk));
     return out;
 }
+namespace {
+// Older stdio clients remain alive during upgrades. They require exactly six
+// entries and replace shortcuts.json in full, so leave that file to those six.
+constexpr auto linkShortcut = L"recognize-shortcut.json";
+json shortcut(Binding k) {
+    return {{"mods", k.flags}, {"vk", k.vk}, {"label", utf8(k.caption())}};
+}
+Binding parseShortcut(const json& row, Binding fallback) {
+    try {
+        Binding k{row.at("mods").get<UINT>(), row.at("vk").get<UINT>()};
+        if (k.valid())
+            return k;
+    } catch (const json::exception&) {
+    }
+    return fallback;
+}
+} // namespace
 json shortcuts(const Bindings& b) {
     json out = json::array();
     for (auto k : b)
-        out.push_back({{"mods", k.flags}, {"vk", k.vk}, {"label", utf8(k.caption())}});
+        out.push_back(shortcut(k));
     return out;
 }
 Bindings getBindings() {
     constexpr UINT m = MOD_CONTROL | MOD_SHIFT;
-    Bindings b = {Binding{}, Binding{}, {m, VK_F8}, {m, VK_F9}, {m, VK_F10}, Binding{}};
+    Bindings b = {Binding{}, Binding{}, {m, VK_F8}, {m, VK_F9}, {m, VK_F10}, Binding{}, {MOD_CONTROL, VK_F2}};
     auto j = readJson(data() / L"shortcuts.json");
-    if (j["keys"].is_array() && j["keys"].size() == b.size()) {
-        for (size_t i = 0; i < b.size(); ++i)
-            try {
-                auto& row = j.at("keys").at(i);
-                Binding k{row.at("mods").get<UINT>(), row.at("vk").get<UINT>()};
-                if (k.valid())
-                    b[i] = k;
-            } catch (const json::exception&) {
-            }
+    const auto& rows = j["keys"];
+    if (rows.is_array() && rows.size() == recognizeSlot) {
+        for (size_t i = 0; i < rows.size(); ++i)
+            b[i] = parseShortcut(rows[i], b[i]);
     }
+    auto& link = b[recognizeSlot];
+    link = parseShortcut(readJson(data() / linkShortcut), link);
+    // A still-running older client can assign the default or a custom
+    // recognition shortcut to an existing action. Respect the older action.
+    if (std::find(b.begin(), b.begin() + recognizeSlot, link) != b.begin() + recognizeSlot)
+        link = {};
     return b;
 }
 void updateBinding(HWND wnd, Bindings& list, int slot, Binding key) {
@@ -68,7 +86,8 @@ void updateBinding(HWND wnd, Bindings& list, int slot, Binding key) {
         throw std::runtime_error("请使用组合键或功能键，F12 除外");
     LocalGuard guard(L"Local\\CueFrame.Hotkeys.1");
     list = getBindings();
-    if (list[slot] == key)
+    // Clearing a temporarily shadowed shortcut must also clear its saved value.
+    if (list[slot] == key && (slot != recognizeSlot || key.vk))
         return;
     if (key.vk) {
         for (int i = 0; i < int(list.size()); ++i)
@@ -80,7 +99,13 @@ void updateBinding(HWND wnd, Bindings& list, int slot, Binding key) {
     }
     auto next = list;
     next[slot] = key;
-    writeFile(data() / L"shortcuts.json", json{{"keys", shortcuts(next)}}.dump(2));
+    if (slot == recognizeSlot) {
+        writeFile(data() / linkShortcut, shortcut(key).dump(2));
+    } else {
+        auto rows = shortcuts(next);
+        rows.erase(recognizeSlot);
+        writeFile(data() / L"shortcuts.json", json{{"keys", rows}}.dump(2));
+    }
     list = next;
 }
 } // namespace cf

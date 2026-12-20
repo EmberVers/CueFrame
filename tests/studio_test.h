@@ -299,6 +299,7 @@ struct StudioProbe {
         fs::remove(dev / "enabled");
         // Keep storage tests' deliberately empty bindings out of the UI fixture.
         fs::remove(data() / L"shortcuts.json");
+        fs::remove(data() / L"recognize-shortcut.json");
         Studio s;
         WNDCLASSEXW wc{sizeof(wc)};
         wc.hInstance = GetModuleHandleW(nullptr);
@@ -366,7 +367,7 @@ struct StudioProbe {
                 "missing bubble or tray");
         delay(180);
         require(script(s, LR"(!document.getElementById('compactBtn') && document.body.classList.contains('mini') &&
-                 !document.getElementById('bubble').hidden && document.querySelectorAll('#bubble button').length===4 &&
+                 !document.getElementById('bubble').hidden && document.querySelectorAll('#bubble button').length===5 &&
                  [...document.querySelectorAll('#bubble button,#drag')].every(b=>{let r=b.getBoundingClientRect();
                    return r.width>=15 && r.height>=25 && r.top>=0 && r.bottom<=innerHeight && r.left>=0 && r.right<=innerWidth &&
                      b.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))}))") == true,
@@ -377,7 +378,7 @@ struct StudioProbe {
         s.receiveUpdate({{"latest", "9.90.1"}});
         spin([&] { return s.update.width > gate::bubbleWidth; }, "update did not widen bubble");
         delay(160);
-        require(bubbleVisible() && script(s, LR"(document.querySelectorAll('#bubble button').length===5 &&
+        require(bubbleVisible() && script(s, LR"(document.querySelectorAll('#bubble button').length===6 &&
              document.querySelector('#bubbleUpdate').getAttribute('aria-label').includes('9.90.1') &&
              [...document.querySelectorAll('#bubble button,#drag')].every(b=>{const r=b.getBoundingClientRect();
                return r.width>=15 && r.height>=25 && r.top>=0 && r.bottom<=innerHeight && r.left>=0 && r.right<=innerWidth &&
@@ -400,7 +401,7 @@ struct StudioProbe {
         s.update.phase = "fetching";
         s.receiveUpdate({{"latest", "0.1.0"}});
         spin([&] { return s.update.width == gate::bubbleWidth; }, "withdrawn offer remained visible");
-        require(s.update.available.empty() && script(s, L"document.querySelectorAll('#bubble button').length") == 4,
+        require(s.update.available.empty() && script(s, L"document.querySelectorAll('#bubble button').length") == 5,
                 "withdrawn offer or downgrade left an update prompt");
         // The public check is not due. Exercise discovery and switching via the actual bubble.
         const auto localDigest = updates::sha256("fixture");
@@ -490,7 +491,9 @@ struct StudioProbe {
              12000);
         require(s.prefs.hwnd == settingsWindow && IsWindowVisible(settingsWindow) &&
                     s.library.hwnd != settingsWindow && bubbleVisible() &&
-                    SendMessageW(window, InstanceGate::inspect, 2, 0) == InstanceGate::toolState,
+                    SendMessageW(window, InstanceGate::inspect, 2, 0) ==
+                        (InstanceGate::toolState | InstanceGate::linkState |
+                         (s.owned[recognizeSlot] ? InstanceGate::linkBound : 0)),
                 "tool lifetime or offscreen detection failed");
         SendMessageW(s.library.hwnd, WM_CLOSE, 0, 0);
         require(!IsWindowVisible(s.library.hwnd) && IsWindowVisible(settingsWindow) && bubbleVisible(),
@@ -594,7 +597,7 @@ struct StudioProbe {
         snap(s.prefs, dir / L"actual-keys.png");
         require(script(s.prefs,
                        LR"(document.querySelector('#prefTabs [aria-label=快捷键]').getClientRects().length===1 &&
-                    document.querySelectorAll('#keyTab .key-row').length===6)") == true,
+                    document.querySelectorAll('#keyTab .key-row').length===7)") == true,
                 "shortcut preferences not reachable");
         script(s.prefs, LR"(document.querySelectorAll('#idleKeys button[aria-pressed]')[1].click())");
         delay(80);

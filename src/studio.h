@@ -78,7 +78,8 @@ class Studio {
     string ticket, mode = "home", readyName;
     Tick waitingSince = 0;
     Bindings bindings = getBindings();
-    bool owned[2] = {};
+    std::array<bool, std::tuple_size_v<Bindings>> owned{};
+    static constexpr int idleSlots[] = {0, 1, recognizeSlot};
     bool testing = false, confirming = false, closing = false;
     Settings config;
     std::optional<Settings> launchConfig;
@@ -103,6 +104,11 @@ class Studio {
     std::unique_ptr<Sound> fixture;
     std::mutex inboxLock;
     std::deque<json> inbox;
+    std::jthread recognition;
+    ULONGLONG feedbackUntil = 0;
+    void recognizeClipboard();
+    void finishRecognition(const json& result);
+    void recognizeHint(const string& message);
     struct BoardView {
         bool active = false, loading = false, mounted = false, top = false, capture = false, dirty = false;
         int captureId = 0;
@@ -171,6 +177,9 @@ class Studio {
     std::function<void(const json&)> sent;
     std::function<void(const string&)> observerNotice;
     std::function<void(Overlay&)> seedPicker;
+    std::function<wstring()> testClipboardText;
+    std::function<json(const string&, std::stop_token)> testLinkProbe;
+    string recognitionMessage;
 #endif
     void start(bool record, bool toBoard = false, const Settings* once = nullptr);
     void shutdown();

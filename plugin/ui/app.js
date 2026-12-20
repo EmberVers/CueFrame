@@ -43,7 +43,9 @@
   }
   let hotkeys=[],conflicts=[],keyScope='here',editing=-1,days=7,afterChoice=null,releaseTransport=null;
   const fields={},keyFields=[];
-  const shortcutNames=['截图','录屏','冻结 / 恢复','暂停 / 继续','完成录制','画笔 / 操作'];
+  // Shortcut slots are serialized. Keep the four recording actions at 2–5.
+  const recognizeSlot=6;
+  const shortcutNames=['截图','录屏','冻结 / 恢复','暂停 / 继续','完成录制','画笔 / 操作','识别视频链接'];
   function changed(key,value){
     if(runningTest)silence();
     settings[key]=typeof value==='number'?Math.round(value):value;
@@ -126,7 +128,7 @@
       });
       watch.observe(input,{subtree:true,attributes:true,attributeFilter:['aria-pressed']});
       field.append(input);row.append(title,field);
-      $(i<2?'idleKeys':'activeKeys').append(row);
+      $(i<2||i===recognizeSlot?'idleKeys':'activeKeys').append(row);
       keyFields.push({input,conflict});
     });
   }
@@ -150,6 +152,13 @@
       if(i!==editing)input.setValue(hotkeys[i]?.label||'');
       conflict.hidden=!conflicts.includes(i);
     });
+    if(surface==='bubble'){
+      const button=$('bubbleRecognize'),key=hotkeys[recognizeSlot]?.label;
+      const state=conflicts.includes(recognizeSlot)?'已占用':keyScope!=='here'?'已暂停':'';
+      button.dataset.shortcut=key?[key,state].filter(Boolean).join(' '):'';
+      if(key&&!state)button.setAttribute('aria-keyshortcuts',key.replace('Ctrl','Control'));
+      else button.removeAttribute('aria-keyshortcuts');
+    }
     for(const [i,key] of ['shotKey','videoKey'].entries()){
       const hint=native&&keyScope==='here'&&hotkeys[i]?.label;
       $(key).textContent=conflicts.includes(i)?'已占用':hint||['PNG','MP4'][i];
@@ -552,6 +561,7 @@
         break;
       case 'bindings':hotkeys=j.keys;conflicts=j.conflicts||[];keyScope=j.scope||'here';drawKeys();break;
       case 'shortcut':if(surface==='bubble'&&keyScope==='here')start(j.video);break;
+      case 'recognizing':if(surface==='bubble')view.recognizing(!!j.value);break;
       case 'fullscreen':
         document.body.classList.toggle('watching',j.value);
         $(j.value?'restoreVideo':'maximizeVideo')?.focus({preventScroll:true});

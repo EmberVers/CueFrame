@@ -157,7 +157,14 @@ body:not(.watching) #restoreVideo{display:none}
 .ticket p{margin:0;max-width:100%;overflow-wrap:anywhere;color:var(--ink-subtle);font:var(--font-caption)}
 .ticket .logo{width:var(--row-height);height:var(--row-height)}
 .pending-actions{padding-top:var(--panel-inset)}
-#bubble [data-act=video],#bubbleUpdate{color:var(--signal)}
+#bubbleUpdate{color:var(--signal)}
+#bubbleRecognize[aria-busy=true]{position:relative}
+#bubbleRecognize[aria-busy=true]::after{
+  content:'';position:absolute;inset:var(--space);pointer-events:none;border-radius:50%;
+  border:var(--wire-width) solid var(--divider);border-top-color:currentColor;
+  animation:cue-probe 1s linear infinite}
+@keyframes cue-probe{to{transform:rotate(1turn)}}
+@media(prefers-reduced-motion:reduce){#bubbleRecognize[aria-busy=true]::after{animation:none}}
 #bubbleUpdate.fetching{opacity:1;background:linear-gradient(to top,var(--signal-low) var(--downloaded),transparent var(--downloaded))}
 .update-state{display:flex;align-items:center;justify-content:space-between;gap:var(--gap);padding:var(--panel-inset);
   border-bottom:var(--rule-width) solid var(--divider)}
@@ -176,7 +183,7 @@ body:not(.watching) #restoreVideo{display:none}
 #drag svg{width:100%;height:auto;color:var(--signal)}
 /* Keep the hit targets fixed. A hover, copy confirmation or update wakes the strip. */
 @media (prefers-reduced-transparency:no-preference) and (forced-colors:none){
-  .mini #bubble:not(:hover):not(:has(:focus-visible,#drag svg,#bubbleUpdate)){
+  .mini #bubble:not(:hover):not(:has(:focus-visible,#drag svg,#bubbleUpdate,[aria-busy=true])){
     animation:cue-idle var(--quick) 3s forwards
   }
   @keyframes cue-idle{from{opacity:1}to{opacity:.78}}

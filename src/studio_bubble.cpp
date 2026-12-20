@@ -30,7 +30,8 @@ bool Studio::bubbleInput(UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_MOUSELEAVE:
         tracking = false;
-        bubbleTip.hide();
+        if (GetTickCount64() >= feedbackUntil)
+            bubbleTip.hide();
         break;
     case WM_LBUTTONDOWN:
     case WM_RBUTTONDOWN:

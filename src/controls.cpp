@@ -10,7 +10,8 @@
 #include <wincrypt.h>
 namespace cf {
 namespace {
-constexpr std::array<const char*, 6> actions{"screenshot", "record", "freeze", "pause", "finish", "draw"};
+constexpr std::array actions{"screenshot", "record", "freeze", "pause", "finish", "draw", "recognize"};
+static_assert(actions.size() == Bindings{}.size());
 constexpr std::array<const char*, 11> preferences{"fps", "quality", "maxEdge", "gain",   "systemVolume", "enhance",
                                                   "mic", "system",  "cursor",  "follow", "retentionDays"};
 template <size_t N>
@@ -327,7 +328,8 @@ json managementTools() {
     result.back()["annotations"]["openWorldHint"] = true;
     add("cueframe_set_hotkey", "更改 CueFrame 快捷键",
         "Set one shortcut by action. Use Ctrl+Alt+J or F1-F24 except F12. "
-        "An empty binding explicitly clears it. Never start a capture.",
+        "The recognize action checks the clipboard for a video link when pressed. "
+        "An empty binding explicitly clears it. Setting a shortcut never starts capture or reads the clipboard.",
         {{"action", {{"type", "string"}, {"enum", actions}}}, {"binding", {{"type", "string"}}}},
         json::array({"action", "binding"}), false);
     const string preferenceDescription =

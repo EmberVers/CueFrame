@@ -208,6 +208,9 @@ static json describe(const Peer& p) {
         info["tools"] = {{"settings", bool(tools & InstanceGate::settingsVisible)},
                          {"history", bool(tools & InstanceGate::historyVisible)},
                          {"board", bool(tools & InstanceGate::boardVisible)}};
+        if (tools & InstanceGate::linkState)
+            info["linkRecognition"] = {{"hotkeyActive", bool(tools & InstanceGate::linkBound)},
+                                       {"busy", bool(tools & InstanceGate::linkBusy)}};
         // The board can finish opening between the two messages. Keep the
         // idle state consistent with the newer visibility snapshot.
         if (state == InstanceGate::bubble || state == InstanceGate::boardView)

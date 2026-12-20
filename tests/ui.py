@@ -81,6 +81,21 @@ def native(page):
     assert page.locator('#comparison').is_visible() and '0.4' in page.locator('#diagnosis').inner_text()
     assert page.locator('#prefTabs [aria-label="快捷键"]').count()==1
     page.get_by_role('treeitem',name='快捷键').click()
+    assert page.locator('#idleKeys .key-row').count()==3 and page.locator('#activeKeys .key-row').count()==4
+    field=page.locator('#idleKeys .key-row').last
+    assert field.get_by_role('group',name='识别视频链接').is_visible()
+    assert page.locator('#activeKeys [aria-pressed]').first.get_attribute('data-focus')=='field/shortcut2'
+    page.evaluate("recv({event:'bindings',keys:[{},{},{},{},{},{},{mods:2,vk:113,label:'Ctrl+F2'}]})")
+    assert field.locator('kbd').all_text_contents()==['Ctrl','F2']
+    field.locator('[aria-pressed]').click()
+    page.keyboard.press('Control+Alt+L')
+    assert page.evaluate('messages.at(-1)')==dict(action='updateKey',slot=6,mods=3,vk=76)
+    page.evaluate("recv({event:'bindings',keys:[{},{},{},{},{},{},{mods:3,vk:76,label:'Ctrl+Alt+L'}],conflicts:[6]})")
+    assert field.get_by_text('已占用',exact=True).is_visible()
+    field.get_by_role('button',name='清除快捷键').click()
+    assert page.evaluate('messages.at(-1)')==dict(action='updateKey',slot=6,mods=0,vk=0)
+    page.evaluate("recv({event:'bindings',keys:[{},{},{},{},{},{},{vk:0,label:''}]})")
+    assert field.get_by_text('已占用',exact=True).is_hidden() and not field.locator('kbd').count()
     page.locator('#idleKeys [aria-pressed]').first.click()
     assert page.evaluate('messages.at(-1).action')=='listenKeys'
     before=page.evaluate("messages.filter(m=>m.action==='capture').length")
@@ -102,7 +117,7 @@ def native(page):
     page.locator('#dismissTest').click()
     page.get_by_role('treeitem',name='快捷键').click()
     page.evaluate("""recv({event:'bindings',keys:[{vk:134,label:'Ctrl+Shift+Alt+F23'},
-        {vk:135,label:'Ctrl+Shift+Alt+F24'}]})""")
+        {vk:135,label:'Ctrl+Shift+Alt+F24'},{},{},{},{},{vk:113,label:'Ctrl+F2'}]})""")
     for w in (330,350,381,414,500,670):
         page.set_viewport_size({'width':w,'height':452})
         kind='radio' if w<500 else 'treeitem'
@@ -127,7 +142,9 @@ def bubble(page,settings,dpi):
     mount(page,'bubble')
     assert page.locator('#bubble').is_visible() and page.locator('#studio').is_hidden()
     assert page.locator('#bubble button').evaluate_all("bs=>bs.map(b=>b.getAttribute('aria-label'))")==[
-        '截图标注','录屏讲解','参考画板','设置']
+        '截图标注','录屏讲解','识别视频链接','参考画板','设置']
+    assert page.evaluate("""new Set([...document.querySelectorAll('#bubble button')].map(el=>
+        getComputedStyle(el).color)).size===1""")
     page.evaluate("recv({event:'toast',text:'收起后提示'})")
     assert page.locator('#toast').is_hidden()
     shot=page.screenshot(path=out/f'bubble-{dpi}.png',omit_background=True)
@@ -162,6 +179,31 @@ def bubble(page,settings,dpi):
     assert not page.locator('[role=tooltip]:visible').count()
     page.keyboard.press('Escape')
     assert page.evaluate('messages.at(-1)')=={'action':'bubbleTip'}
+    recognize=page.locator('#bubbleRecognize')
+    page.evaluate("recv({event:'bindings',keys:[{},{},{},{},{},{},{mods:2,vk:113,label:'Ctrl+F2'}]})")
+    assert recognize.get_attribute('aria-keyshortcuts')=='Control+F2'
+    recognize.hover()
+    page.wait_for_timeout(500)
+    assert page.evaluate('messages.at(-1).label')=='识别视频链接 · Ctrl+F2'
+    recognize.click()
+    assert page.evaluate("messages.at(-1)")==dict(action='recognize')
+    old=recognize.bounding_box()
+    page.evaluate("recv({event:'recognizing',value:true})")
+    page.mouse.move(-20,-20)
+    assert recognize.get_attribute('aria-label')=='取消识别' and recognize.get_attribute('aria-busy')=='true'
+    assert page.locator('#bubble').evaluate("b=>!b.getAnimations().some(a=>a.animationName==='cue-idle')")
+    assert recognize.bounding_box()==old and not page.evaluate("messages.some(m=>m.action==='bubbleSize')")
+    page.screenshot(path=out/'bubble-recognizing.png',omit_background=True)
+    recognize.click()
+    assert page.evaluate("messages.filter(m=>m.action==='recognize').length")==2
+    page.evaluate("recv({event:'recognizing',value:false});recv({event:'bindings',keys:[{},{},{},{},{},{},{label:'Alt+F3'}],conflicts:[6]})")
+    assert recognize.get_attribute('aria-label')=='识别视频链接' and not recognize.get_attribute('aria-keyshortcuts')
+    page.mouse.move(-20,-20)
+    recognize.hover()
+    page.wait_for_timeout(500)
+    assert page.evaluate('messages.at(-1).label')=='识别视频链接 · Alt+F3 已占用'
+    page.evaluate("recv({event:'bindings',keys:[{},{},{},{},{},{},{label:''}]})")
+    assert recognize.get_attribute('data-shortcut')=='' and not recognize.get_attribute('aria-keyshortcuts')
     page.locator('#bubbleSettings').click()
     assert page.evaluate('messages.at(-1).action')=='openSettings'
     page.locator('#bubbleBoard').click()
@@ -227,10 +269,10 @@ def updates(page,strip):
     page.close()
     page=strip
     mount(page,'bubble')
-    assert page.locator('#bubble button').count()==4 and not page.locator('#bubbleUpdate').count()
+    assert page.locator('#bubble button').count()==5 and not page.locator('#bubbleUpdate').count()
     status('available','0.5.1')
     w=page.evaluate("messages.filter(m=>m.action==='bubbleSize').at(-1).width")
-    assert w==198,w
+    assert w==231,w
     page.set_viewport_size({'width':w,'height':37})
     assert page.evaluate("""[...document.querySelectorAll('#bubble button,#drag')].every(el=>{
         const r=el.getBoundingClientRect()
@@ -259,8 +301,8 @@ def updates(page,strip):
     button.click()
     assert page.evaluate("messages.at(-1)")==dict(action='installUpdate')
     status('current')
-    assert page.evaluate("messages.filter(m=>m.action==='bubbleSize').at(-1).width")==166
-    assert page.locator('#bubble button').count()==4
+    assert page.evaluate("messages.filter(m=>m.action==='bubbleSize').at(-1).width")==198
+    assert page.locator('#bubble button').count()==5
     assert not page.evaluate("messages.some(m=>['capture','test','historyClean','historyDelete'].includes(m.action))")
     page.close()
 
@@ -538,8 +580,8 @@ with sync_playwright() as pw:
     recovery(window(460,510))
     settings=native(window())
     for dpi in (1,1.25,1.5,2):
-        bubble(window(166,37,dpi),settings,dpi)
-    updates(window(),window(166,37))
+        bubble(window(198,37,dpi),settings,dpi)
+    updates(window(),window(198,37))
     gate_settings(window())
     for width,touch in [(330,True),(414,False)]:
         h=b.new_page(viewport={'width':width,'height':452},has_touch=touch)

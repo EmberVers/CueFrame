@@ -207,6 +207,7 @@ void Studio::showBoard(json intent) {
 void Studio::hideBoard() {
     if (!desk.active || desk.capture)
         return;
+    recognition.request_stop();
     desk.active = false;
     sendBoard({{"event", "board"}, {"what", "hide"}});
     concealTool(canvas);
@@ -389,6 +390,8 @@ void Studio::receiveBoard(const json& j, vector<fs::path> files) {
         }
         return;
     }
+    if (op == "reset" || op == "open")
+        recognition.request_stop();
     if (op == "hide") {
         hideBoard();
         return;

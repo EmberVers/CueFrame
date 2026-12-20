@@ -22,8 +22,9 @@ description: Open CueFrame for user-controlled Windows screenshots, annotated sc
 - 用户要找回、直接打开录屏气泡时，用 cueframe_open，view 为 bubble。0.6.1 起，settings、history、board 分别打开独立的设置、本地素材、参考画板。window 是找回气泡的兼容参数。window.tools 标记实际可见的工具。检查返回的 state 和 window。opened 表示窗口已显示，reviewing 表示选区待确认，recording 或 paused 表示已找回工具条。遇到旧版 capture 状态时保留当前操作，不要强制退出或把创建进程成功当作气泡已显示。没有工具更新时可在对应插件目录运行 `bin/CueFrame.exe --cli open bubble`。
 
 - 用户要求检查更新时用 cueframe_check_update 或 `--cli update check`。默认查 EmberVers/CueFrame 正式版。0.5.5 起，显式启用本地开发渠道的机器还会比较本机验收包，source 为 local 时没有下载网址。仅查询，不安装。0.5.0 起有新版时可点气泡下载箭头或「设置 → 更新」中的更新按钮，校验后重启。更早的版本从 Releases 手动升级。更新不改正在服务的旧连接，判断运行版本看 window.version。
-- 查看设置和六个键位用 cueframe_settings。改键用 cueframe_set_hotkey，action 可选 screenshot、record、freeze、pause、finish、draw，binding 如 Ctrl+Alt+J，空字符串清空。冲突会保留原绑定。改完读回核对。
-- 气泡常驻置顶，可直接截图、录屏、打开画板和设置。右键气泡可访问本地素材。关闭独立工具或按 Alt+F4 后仍保留气泡。普通复制完成或取消框选也回到气泡。退出需右键单击通知区域图标并选择「退出 CueFrame」。旧版的 `window.state=tray` 表示仅显示通知区域图标，可用 `cueframe_open` 找回。`window.trayIcon` 表示 Windows 是否能定位图标，`window.toolWindow` 表示是否使用免任务栏按钮的窗口样式。
+- 查看设置和键位用 cueframe_settings。改键用 cueframe_set_hotkey，action 可选 screenshot、record、freeze、pause、finish、draw、recognize，binding 如 Ctrl+Alt+J，空字符串清空。冲突会保留原绑定。改完读回核对。
+- 从 0.6.2 起，用户主动按 Ctrl+F2 或点气泡链条，可以识别复制的第一个公开视频链接。再次触发可取消。成功打开画板卡片，选择清晰度后才下载。window.linkRecognition.hotkeyActive 表示快捷键已注册，busy 表示正在识别。快捷键动作 recognize 只用于配置，不会读取剪贴板。
+- 气泡常驻置顶，可直接截图、录屏、识别视频链接、打开画板和设置。右键气泡可访问本地素材。关闭独立工具或按 Alt+F4 后仍保留气泡。普通复制完成或取消框选也回到气泡。退出需右键单击通知区域图标并选择「退出 CueFrame」。旧版的 `window.state=tray` 表示仅显示通知区域图标，可用 `cueframe_open` 找回。`window.trayIcon` 表示 Windows 是否能定位图标，`window.toolWindow` 表示是否使用免任务栏按钮的窗口样式。
 - 框选后在录屏工具条开关麦克风、系统声音或选择帧率只影响本次。远程画面排障时区分接口版本和 `window.version`，后者是交互窗口的实际版本。若系统无法过滤固定区域，可重选后单击目标窗口，用「跟随窗口」录制。
 - cueframe_set_preference 每次设置一个 key 和 value。帧率 fps 选 15、30、45、60。画质 quality 为 0、1、2，从节省到高清。增益 gain 为 0 到 30 dB，系统音量 systemVolume 为 0 到 100。最长边 maxEdge 为 0、1280、1920、2560，0 表示原始尺寸优先。mic、system、enhance、follow、cursor 为布尔值。retentionDays 选 1、3、7、14、30、90。未在运行时设置会在下次启动加载。
 - 用户要求时用 cueframe_history 按 offset 和 limit 查询文件名、大小、固定和到期状态。按文件名固定或取消固定用 cueframe_manage_history 的 pin 或 unpin 和 name。禁止通过手动改索引或外部文件删除替代这些接口。

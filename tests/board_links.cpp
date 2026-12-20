@@ -24,6 +24,7 @@ const string direct = "https://cdn.example.com/source.MP4?share=1";
 const string video = "https://cdn.example.com/hd.mp4";
 const string audio = "https://cdn.example.com/track.m4a";
 json fixture;
+string extractorError;
 int probes = 0, transfers = 0, merges = 0;
 bool missing = false, broken = false, login = false;
 const string mediaHeader("\0\0\0\x10"
@@ -59,8 +60,11 @@ ProcessResult runTool(const fs::path& exe, const vector<wstring>& args, std::sto
             param(L"--proxy").starts_with(L"socks5h://cf:") &&
             param(L"--proxy").find(L"@127.0.0.1:") != wstring::npos);
     if (has(L"--simulate")) {
-        require(has(L"--dump-single-json") && !has(L"--output") && !onLine && param(L"--") == wide(page));
+        require(has(L"--dump-single-json") && !has(L"--output") && !onLine &&
+                (param(L"--") == wide(page) || param(L"--") == wide(direct)));
         ++probes;
+        if (!extractorError.empty())
+            return {1, {}, extractorError};
         return {0, fixture.dump(), {}};
     }
     require(onLine && param(L"--downloader") == L"native" && has(L"--progress") && has(L"--newline"));
@@ -122,8 +126,11 @@ void checks() {
     stopped.request_stop();
     rejects([&] { probeLink(page, stopped.get_token()); });
     rejects([&] { probeLink("http://localhost/", {}); });
+    rejects([&] { recognizeLink(direct, stopped.get_token()); });
+    rejects([&] { recognizeLink("http://127.0.0.1/private.mp4", {}); });
     missing = true;
     rejects([&] { probeLink(page, {}); });
+    rejects([&] { recognizeLink(direct, {}); });
     missing = false;
     auto info = probeLink(direct, {});
     require(info["title"] == "source.MP4" && info["heights"] == json::array() && !probes && !transfers);
@@ -145,6 +152,27 @@ void checks() {
     require(info["merge"] == json::array({1080}));
     require(probes == 1 && !transfers && !merges && info.size() == 3);
     const auto original = fixture;
+    require(recognizeLink(page, {}) == info);
+    for (int code : {404, 410, 401, 403}) {
+        extractorError = "HTTP Error " + std::to_string(code) + " while loading " + direct;
+        try {
+            recognizeLink(direct, {});
+            require(false);
+        } catch (const std::runtime_error& e) {
+            auto reason = string(e.what());
+            require(reason.find("https://") == string::npos && reason.find("share=") == string::npos &&
+                    reason.find(code == 404 || code == 410 ? "失效" : "限制") != string::npos);
+        }
+    }
+    extractorError.clear();
+    fixture = {{"url", direct}, {"ext", "html"}};
+    rejects([&] { recognizeLink(direct, {}); });
+    fixture = {{"url", direct}, {"ext", "mp4"}, {"vcodec", "none"}, {"acodec", "aac"}};
+    rejects([&] { recognizeLink(direct, {}); });
+    fixture = {{"url", direct}, {"ext", "mp4"}, {"title", "Direct video"}};
+    auto verified = recognizeLink(direct, {});
+    require(verified["title"] == "Direct video" && verified["heights"].empty() && !transfers && !merges);
+    fixture = original;
     for (auto restriction : {"private", "premium_only", "subscriber_only", "needs_auth", "unlisted"}) {
         fixture["availability"] = restriction;
         rejects([&] { probeLink(page, {}); });
@@ -197,7 +225,8 @@ void checks() {
 int main() {
     try {
         cf::board::checks();
-        std::cout << "Public URL policy, opaque metadata, selection, separate tracks, progress and cleanup passed\n";
+        std::cout << "Public URL policy, active link recognition, opaque metadata, selection, separate tracks, "
+                     "progress and cleanup passed\n";
         return 0;
     } catch (const std::exception& ex) {
         std::cerr << ex.what() << '\n';

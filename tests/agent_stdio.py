@@ -67,6 +67,10 @@ def check_mcp(exe, version):
             assert not reply.get("isError")
             status = reply["structuredContent"]
             assert status["version"] == version and "fps" in status["settings"] and "device" not in status["settings"]
+            if tuple(map(int, version.split('.'))) >= (0, 6, 2):
+                setter = next(t for t in tools if t["name"] == "cueframe_set_hotkey")
+                assert setter["inputSchema"]["properties"]["action"]["enum"][6] == "recognize"
+                assert status["hotkeys"]["recognize"] == status["keys"][6]["label"]
         finally:
             proc.stdin.close()
             code = proc.wait()

@@ -15,7 +15,7 @@ inline int checkTools() {
     int count{};
     auto args = CommandLineToArgvW(GetCommandLineW(), &count);
     const auto mode = args && count == 3 ? utf8(args[2]) : "";
-    const auto kind = mode == "public" ? "links" : mode;
+    const auto kind = mode == "public" || mode == "recognize" ? "links" : mode;
     LocalFree(args);
     if (kind != "offline" && kind != "video" && kind != "links")
         return 3;
@@ -63,6 +63,17 @@ inline int checkTools() {
         fs::remove(root / "video");
         report["protected"] = true;
         if (kind != "offline") {
+            if (mode == "recognize") {
+                // Only reuse a pinned QA binary. prepareTools verifies the
+                // copy and both licenses before the test runs anything.
+                const auto cache = dir.parent_path().parent_path() / "link-qa" / "links";
+                if (verifiedTool(cache / "yt-dlp.exe")) {
+                    fs::create_directory(root / kind);
+                    for (auto file : {"yt-dlp.exe", "LICENSE", "THIRD_PARTY_LICENSES.txt"})
+                        fs::copy_file(cache / file, root / kind / file);
+                    report["cached"] = true;
+                }
+            }
             int last = -1;
             prepareTools(kind, {}, [&](int percent) {
                 require(percent >= last && percent <= 100, "invalid progress");
@@ -86,9 +97,20 @@ inline int checkTools() {
             });
             require(calls == 1, "repeat preparation failed");
             report["installed"] = true;
-            if (mode == "public") {
-                // Opt-in fixture only. Use the public sample from MDN's video element example.
-                const string url = "https://developer.mozilla.org/shared-assets/videos/flower.mp4";
+            // Opt-in fixture only. Use the public sample from MDN's video element example.
+            const string url = "https://developer.mozilla.org/shared-assets/videos/flower.mp4";
+            if (mode == "recognize") {
+                auto recognized = recognizeLink(url, {});
+                require(!recognized.at("title").get<string>().empty(), "active recognition missing video");
+                report["recognized"] = true;
+                try {
+                    recognizeLink("https://developer.mozilla.org/shared-assets/videos/cueframe-missing-sample.mp4", {});
+                    throw std::logic_error("a missing MP4 was recognized");
+                } catch (const std::runtime_error& e) {
+                    require(string(e.what()).find("失效") != string::npos, "expected a missing video error");
+                    report["expiredRejected"] = true;
+                }
+            } else if (mode == "public") {
                 auto card = probeLink(url, {});
                 require(card["title"] == "flower.mp4", "unexpected direct video");
                 Scratch work;

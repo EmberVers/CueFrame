@@ -41,7 +41,9 @@ try:
  print('meta',match['tools']['cueframe_panel'].get('_meta'))
  prefs=call('mcpServer/tool/call',{'threadId':tid,'server':match['name'],'tool':'cueframe_settings','arguments':{}})
  cfg=prefs['structuredContent']
- assert len(cfg['hotkeys'])==6 and 'device' not in cfg['settings']
+ assert len(cfg['hotkeys'])==7 and 'device' not in cfg['settings']
+ assert match['tools']['cueframe_set_hotkey']['inputSchema']['properties']['action']['enum'][6]=='recognize'
+ assert cfg['hotkeys']['recognize']==cfg['keys'][6]['label']
  assert 'window' in cfg and cfg['running']==(cfg['window']['state']!='closed')
  assert cfg['version']==json.loads((root/'plugin/plugin.json').read_text('utf8'))['version']
  print('native settings/status OK',cfg['version'])

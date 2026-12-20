@@ -8,7 +8,8 @@ struct Binding {
     wstring caption() const;
     bool operator==(const Binding&) const = default;
 };
-using Bindings = std::array<Binding, 6>;
+inline constexpr int recognizeSlot = 6;
+using Bindings = std::array<Binding, recognizeSlot + 1>;
 Bindings getBindings();
 json shortcuts(const Bindings& b);
 void updateBinding(HWND wnd, Bindings& values, int slot, Binding key);

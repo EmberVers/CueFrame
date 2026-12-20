@@ -8,7 +8,7 @@ namespace cf::board {
 namespace {
 using View = std::string_view;
 using Progress = std::function<void(const json&)>;
-constexpr char unavailable[] = "未找到可用的公开视频。可保留链接，或在浏览器打开。";
+constexpr char unavailable[] = "未识别到可用的公开视频，请检查链接或访问权限";
 
 void checkStop(std::stop_token stop) {
     if (stop.stop_requested())
@@ -428,13 +428,14 @@ fs::path downloader() {
         throw std::runtime_error("需要先准备网络视频组件");
     return exe;
 }
-Page inspect(const string& url, std::stop_token stop) {
+Page inspect(const string& url, std::stop_token stop, bool verifyDirect = false) {
     checkStop(stop);
     if (!publicLink(url))
         throw std::runtime_error("仅支持不含账户凭据的公开 HTTP 或 HTTPS 网址");
-    // Never open or sample a direct file while creating its link card.
+    // A pasted .mp4 can be bookmarked offline. An explicit recognition
+    // must ask the extractor about the actual response, not trust a suffix.
     auto path = url.substr(0, url.find_first_of("?#"));
-    if (lower(path).ends_with(".mp4") && path.find('/', path.find("://") + 3) != string::npos) {
+    if (!verifyDirect && lower(path).ends_with(".mp4") && path.find('/', path.find("://") + 3) != string::npos) {
         Page direct;
         direct.title = path.substr(path.rfind('/') + 1);
         direct.video[0] = Stream{url, "mp4"};
@@ -446,8 +447,17 @@ Page inspect(const string& url, std::stop_token stop) {
     args.insert(args.end(), {L"--simulate", L"--dump-single-json", L"--", wide(url)});
     auto r = runTool(exe, args, stop, 16 * 1024 * 1024, 50);
     checkStop(stop);
-    if (r.code)
+    if (r.code) {
+        // Never display extractor output: errors can include the full URL.
+        const auto error = lower(std::move(r.err));
+        if (error.find("http error 404") != string::npos || error.find("http error 410") != string::npos)
+            throw std::runtime_error("视频链接已失效或不存在，请重新复制");
+        if (error.find("http error 403") != string::npos || error.find("http error 401") != string::npos)
+            throw std::runtime_error("网站限制访问，请换用公开的视频链接");
+        if (error.find("timed out") != string::npos || error.find("unable to connect") != string::npos)
+            throw std::runtime_error("无法连接视频网站，请检查网络后重试");
         throw std::runtime_error(unavailable);
+    }
     return parse(r.out);
 }
 
@@ -539,13 +549,7 @@ void fetch(const Stream& stream, const fs::path& dest, const char* phase, const 
     if (update)
         update({{"phase", phase}, {"done", bytes}, {"total", bytes}, {"eta", 0}});
 }
-} // namespace
-
-bool publicLink(const string& url) {
-    return validUrl(url, true);
-}
-json probeLink(const string& url, std::stop_token stop) {
-    auto page = inspect(url, stop);
+json card(const Page& page) {
     vector<int> heights, merge;
     for (auto& [height, source] : page.video) {
         if (height)
@@ -555,6 +559,17 @@ json probeLink(const string& url, std::stop_token stop) {
     }
     return {{"title", page.title}, {"heights", heights}, {"merge", merge}};
 }
+} // namespace
+
+bool publicLink(const string& url) {
+    return validUrl(url, true);
+}
+json probeLink(const string& url, std::stop_token stop) {
+    return card(inspect(url, stop));
+}
+json recognizeLink(const string& url, std::stop_token stop) {
+    return card(inspect(url, stop, true));
+}
 fs::path downloadLink(const string& url, int height, const fs::path& workDir, std::stop_token stop,
                       const Progress& update) {
     checkStop(stop);
@@ -563,7 +578,7 @@ fs::path downloadLink(const string& url, int height, const fs::path& workDir, st
         (GetFileAttributesW(workDir.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) || !fs::is_directory(workDir) ||
         !fs::is_empty(workDir))
         throw std::runtime_error("需要独立的本机下载目录");
-    auto page = inspect(url, stop);
+    auto page = inspect(url, stop, height != 0);
     auto it = height == 0 ? page.video.begin() : page.video.find(height);
     if (it == page.video.end())
         throw std::runtime_error("该清晰度已不可用，请重新识别");

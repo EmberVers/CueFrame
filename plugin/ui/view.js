@@ -53,7 +53,8 @@ const CueView = (() => {
         const r=button.getBoundingClientRect();
         if(!r.width||!document.body.classList.contains('mini'))return;
         active=button;
-        post('bubbleTip',{label:button.getAttribute('aria-label'),anchor:(r.x+r.width/2)/innerWidth});
+        const label=[button.getAttribute('aria-label'),button.dataset.shortcut].filter(Boolean).join(' · ');
+        post('bubbleTip',{label,anchor:(r.x+r.width/2)/innerWidth});
         return null;
       });
       for(const event of ['pointerleave','blur'])button.addEventListener(event,()=>{
@@ -78,13 +79,15 @@ const CueView = (() => {
     action('minBtn','关闭窗口','close').classList.add('native');
     const shot=command('截图标注','cf-shot'),video=command('录屏讲解','cf-record');
     shot.dataset.act='shot';video.dataset.act='video';
+    const recognize=action('bubbleRecognize','识别视频链接','link');
+    recognize.onclick=()=>post('recognize');
     const board=action('bubbleBoard','参考画板','layers');
     const settings=action('bubbleSettings','设置','variables');
     const update=command('更新并重启','download');
     update.id='bubbleUpdate';
     update.onclick=()=>{if(!update.disabled)post('installUpdate')};
-    bubbleHints([shot,video,board,settings,update],post);
-    const items=[$('drag'),shot,video,board,null,settings];
+    bubbleHints([shot,video,recognize,board,settings,update],post);
+    const items=[$('drag'),shot,video,recognize,board,null,settings];
     const toolbar=Gate.ToolBar({label:'CueFrame 气泡',floating:true,items});
     $('bubble').append(toolbar);
     updateBubble=({available,phase,progress,error,local})=>{
@@ -124,6 +127,12 @@ const CueView = (() => {
     const toast=Gate.Toast({floating:true});
     toast.id='toast';document.body.append(toast);
     return toast;
+  }
+  function recognizing(value){
+    const button=$('bubbleRecognize');
+    button.setAttribute('aria-busy',String(value));
+    button.setAttribute('aria-label',value?'取消识别':'识别视频链接');
+    button.innerHTML=glyph(value?'close':'link');
   }
   // The check occupies the grip. Copy feedback never reflows the buttons or
   // replaces their handlers while the user is starting another capture.
@@ -327,5 +336,5 @@ const CueView = (() => {
     };
   }
   return {setup,place,action,command,textButton,glyph,pinState,contextualTip,versionTip,ask,transport,useLocalFonts,thumbnails,
-    updateBubble:state=>updateBubble(state),measureBubble,flashCopy};
+    updateBubble:state=>updateBubble(state),measureBubble,flashCopy,recognizing};
 })();

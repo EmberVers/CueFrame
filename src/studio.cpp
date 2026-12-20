@@ -67,7 +67,7 @@ void Studio::send(const json& j) {
             deliver(prefs.web.Get(), j);
         if ((event == "preferences" || event == "devices") && library.ready)
             deliver(library.web.Get(), j);
-    } else if (event == "shortcut" || event == "copied") {
+    } else if (event == "shortcut" || event == "copied" || event == "recognizing") {
         deliver(web.Get(), j);
     } else if (event == "days" || event == "audition" || event == "meter" || event == "level") {
         deliver(prefs.web.Get(), j);
@@ -152,6 +152,7 @@ void Studio::start(bool record, bool toBoard, const Settings* once) {
     }
     if (keyPeers(hwnd).flags & capturing)
         throw std::runtime_error("请先完成另一窗口中的采集");
+    recognition.request_stop();
     desk.capture = toBoard && desk.active;
     if (desk.capture)
         send({{"event", "board"}, {"what", "capturing"}});
@@ -361,6 +362,8 @@ void Studio::receiveWeb(ToolWindow* tool, const json& j, ICoreWebView2WebMessage
         return;
     }
     if (tool) {
+        if (action == "recognize")
+            return; // Only the bubble button and the local hotkey may read the clipboard.
         HWND h = tool->hwnd;
         if (action == "drag") {
             if (!tool->fullscreen) {
@@ -421,6 +424,8 @@ void Studio::receive(const json& j) {
             presentTool(library);
         return;
     }
+    if (action == "recognize")
+        return recognizeClipboard();
     if (action == "openSettings")
         return openSettings(j);
     if (action == "openHistory")
@@ -456,6 +461,8 @@ void Studio::receive(const json& j) {
         return;
     }
     if (action == "bubbleTip") {
+        if (GetTickCount64() < feedbackUntil)
+            return;
         KillTimer(hwnd, updateHintTimer);
         bubbleTip.hide();
         if (!j.contains("label") || !IsWindowVisible(hwnd) || IsIconic(hwnd))
@@ -644,6 +651,7 @@ void Studio::receive(const json& j) {
     }
 }
 void Studio::shutdown() {
+    recognition.request_stop();
     desk.queue.clear();
     for (auto& [id, worker] : desk.workers)
         worker.request_stop();
@@ -843,7 +851,9 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == 2)
             return InstanceGate::toolState | (prefs.visible() ? InstanceGate::settingsVisible : 0) |
                    (library.visible() ? InstanceGate::historyVisible : 0) |
-                   (canvas.visible() ? InstanceGate::boardVisible : 0);
+                   (canvas.visible() ? InstanceGate::boardVisible : 0) | InstanceGate::linkState |
+                   (owned[recognizeSlot] ? InstanceGate::linkBound : 0) |
+                   (recognition.joinable() ? InstanceGate::linkBusy : 0);
         if (wp == 1) {
             if (!observer || !observer->running())
                 return InstanceGate::unknown;
@@ -941,13 +951,14 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
             sendBoard({{"event", "board"}, {"what", "notice"}, {"text", "请先保存画板，再打开新版 CueFrame"}});
             return 0;
         }
-        if (observer || !canSwitch() || protectTool() || desk.busy() || desk.dirty)
+        if (observer || !canSwitch() || recognition.joinable() || protectTool() || desk.busy() || desk.dirty)
             return 2;
         closing = true;
         PostMessageW(hwnd, exitNow, 0, 0);
         return 1;
     case WM_WTSSESSION_CHANGE:
         if (wp == WTS_SESSION_LOCK || wp == WTS_CONSOLE_DISCONNECT || wp == WTS_REMOTE_DISCONNECT) {
+            recognition.request_stop();
             bubbleTip.hide();
             audition.finish();
             if (overlay)
@@ -973,10 +984,14 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
         refreshKeys();
         return 0;
     case WM_HOTKEY:
-        if (wp >= hotStart && wp < hotStart + 2 && owned[wp - hotStart] && canSwitch()) {
-            auto key = bindings[wp - hotStart];
-            if (key.vk == HIWORD(lp) && key.flags == LOWORD(lp))
-                send({{"event", "shortcut"}, {"video", wp == hotStart + 1}});
+        if (wp >= hotStart && wp < hotStart + owned.size() && owned[wp - hotStart]) {
+            const auto key = bindings[wp - hotStart];
+            if (key.vk == HIWORD(lp) && key.flags == LOWORD(lp)) {
+                if (wp == hotStart + recognizeSlot)
+                    recognizeClipboard();
+                else if (canSwitch())
+                    send({{"event", "shortcut"}, {"video", wp == hotStart + 1}});
+            }
         }
         return 0;
     case WM_ENTERSIZEMOVE:
@@ -1033,6 +1048,15 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
             pending.swap(inbox);
         }
         for (auto& m : pending) {
+            if (m.value("event", "") == "recognized") {
+                finishRecognition(m);
+                continue;
+            }
+            if (m.value("event", "") == "recognizeProgress") {
+                if (recognition.joinable() && !recognition.get_stop_token().stop_requested())
+                    recognizeHint(m.at("text").get<string>());
+                continue;
+            }
             if (m.value("event", "") == "boardDialog") {
                 if (!closing)
                     boardWebMessage(m.at("request"), nullptr);
@@ -1133,6 +1157,7 @@ bool Studio::activate(const string& id, bool asBubble) {
         closePanel(ticket);
     current.clear();
     readyName.clear();
+    recognition.request_stop();
     ticket = id;
     draftDone = false;
     mode = next;
@@ -1220,7 +1245,7 @@ void Studio::quitFromTray() {
     PostMessageW(hwnd, exitNow, 0, 0);
 }
 void Studio::releaseKeys() {
-    for (int i = 0; i < 2; ++i) {
+    for (int i : idleSlots) {
         if (owned[i])
             UnregisterHotKey(hwnd, hotStart + i);
         owned[i] = false;
@@ -1262,7 +1287,7 @@ void Studio::refreshKeys() {
     bool here = launcher || peers.windows.empty();
     vector<int> conflicts;
     if (here && !(peers.flags & suspended)) {
-        for (int i = 0; i < 2; ++i) {
+        for (int i : idleSlots) {
             owned[i] = bindings[i].bind(hwnd, hotStart + i);
             if (!owned[i] && bindings[i].vk)
                 conflicts.push_back(i);

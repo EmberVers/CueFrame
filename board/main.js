@@ -21,7 +21,8 @@ async function present(intent={}) {
     restoring??=restoreSession().finally(()=>{restoring=null;});
     await restoring;
   }
-  if (intent.open) await openFile(true);
+  if (intent.recognized) placeRecognizedLink(intent.recognized);
+  else if (intent.open) await openFile(true);
   else if (intent.history) await addAssets(await work('正在加入画板','saved',{names:[intent.history]}));
   else if (intent.quit) await exitBoard();
   viewFrame();
@@ -46,6 +47,7 @@ function asMessage(j) {
   switch(j.what) {
     case 'show': run(()=>present(j.intent));break;
     case 'hide':
+      ui.toast.hide();
       state.active=false;state.clean=false;state.screen=false;state.solo='';
       root.hidden=true;root.classList.remove('is-full');
       document.body.classList.remove('in-board');pauseForVisibility();break;

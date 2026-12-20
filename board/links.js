@@ -27,6 +27,42 @@ function addLinks(value,point) {
   if (nodes.length>1) fit(nodes,false);else ensureVisible(nodes[0]);
   if (state.tools.links) nodes.forEach(n=>run(()=>probe(n)));
 }
+function applyMetadata(n,job,res) {
+  n.title=text(res.title)||site(n.url);
+  job.heights=res.heights;
+  job.merge=res.merge||[];
+  job.message=res.heights.length ? res.heights.length+' 种清晰度' : '原始媒体';
+}
+// The desktop has already checked the URL. Reuse that result, including
+// formats, without starting a second request or a download.
+function placeRecognizedLink(card) {
+  if (!state.active || state.loading || state.saving || state.gesture || document.querySelector('dialog[open]')) {
+    toast('请先完成画板上的操作，再识别链接');return;
+  }
+  const url=card.url;
+  state.tools.links=true;
+  state.solo='';state.clean=false;
+  let node=state.nodes.find(n=>n.type==='link' && n.url===url);
+  if (node && linkTasks.get(node.id)?.request) {
+    select([node.id],node.id,false);ensureVisible(node);return;
+  }
+  const job={};
+  if (node) {
+    const title=node.title;
+    applyMetadata(node,job,card);
+    if (title!==node.title) markDirty();
+    select([node.id],node.id,false);
+  } else {
+    const c=state.camera,z=c.z;
+    const box=union(state.nodes.filter(n=>n.type!=='region'));
+    node=makeNode({type:'link',url,w:352/z,h:184/z,
+      x:box?box.x+box.w+24/z:c.x-176/z,y:box?box.y:c.y-92/z});
+    applyMetadata(node,job,card);
+    add([node]);
+  }
+  linkTasks.set(node.id,job);
+  ensureVisible(node);viewFrame();
+}
 async function copyLink(n) {
   if (n.url) { await navigator.clipboard.writeText(n.url);toast('已复制网址','success'); }
 }
@@ -80,10 +116,7 @@ async function probe(n,manual=false) {
   try {
     const res=await request;
     if (job!==linkTasks.get(n.id) || !get(n.id)) return;
-    get(n.id).title=text(res.title)||site(n.url);
-    job.heights=res.heights;
-    job.merge=res.merge||[];
-    job.message=res.heights.length ? res.heights.length+' 种清晰度' : '原始媒体';
+    applyMetadata(get(n.id),job,res);
     markDirty();
   } catch (e) { job.message=e.message; }
   finally {job.request=null;viewFrame();}

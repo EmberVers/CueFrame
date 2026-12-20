@@ -433,6 +433,16 @@ def links_checks(p):
     reset(p)
     kb=p.keyboard.press
     p.evaluate("""() => {
+        const recognized={url:'https://example.com/single.mp4',title:'已识别视频',heights:[720,480]};
+        recv({event:'board',what:'show',intent:{recognized}});
+        recv({event:'board',what:'show',intent:{recognized}});
+    }""")
+    wait(p,"test.state.nodes.length===1 && document.querySelector('.cf-link strong')?.textContent==='已识别视频'")
+    assert p.get_by_role('button',name='选择清晰度并下载',exact=True).is_visible()
+    assert not p.evaluate("historyMessages.some(m=>['probe','download'].includes(m.op))")
+    kb('Control+z')
+    wait(p,'test.state.nodes.length===0')
+    p.evaluate("""() => {
       window.holdDownload=true;
       const d=new DataTransfer();
       d.setData('text/plain','测试 https://example.com/first.mp4，重复 https://example.com/first.mp4。');

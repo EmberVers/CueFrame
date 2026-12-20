@@ -43,7 +43,7 @@ inline constexpr int fine = 11;
 inline constexpr int lineWidth = 1;
 inline constexpr int wire = 2;
 inline constexpr int title = 14;
-inline constexpr int bubbleWidth = 166;
+inline constexpr int bubbleWidth = 198;
 inline constexpr int bubbleHeight = 37;
 inline constexpr int tipDelay = 380;
 } // namespace cf::gate

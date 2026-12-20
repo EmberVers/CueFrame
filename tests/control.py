@@ -48,7 +48,42 @@ try:
     hidden = {"settings":False,"history":False,"board":False}
     assert desktop_status["window"]["tools"] == hidden
     assert rpc("cueframe_settings")["window"]["tools"] == hidden
-    assert "open [bubble|settings|history|board|window]" in cli("help")["commands"]
+    help_info = cli("help")
+    assert "open [bubble|settings|history|board|window]" in help_info["commands"]
+    actions = ["screenshot", "record", "freeze", "pause", "finish", "draw", "recognize"]
+    assert help_info["actions"] == actions
+    assert desktop_status["hotkeys"]["recognize"] == "Ctrl+F2"
+    assert desktop_status["keys"][6] == dict(mods=2, vk=113, label="Ctrl+F2")
+    # Exercise a real 0.6.1 configuration, including an explicit clear and
+    # a conflict with a recording-only key that is not currently registered.
+    legacy_path = base / "data/shortcuts.json"
+    legacy = [dict(mods=m, vk=k) for m,k in [(0,0),(0,0),(0,0),(3,132),(5,133),(2,113)]]
+    legacy_path.write_text(json.dumps({"keys":legacy}))
+    expected = dict(screenshot="", record="", freeze="", pause="Ctrl+Alt+F21", finish="Shift+Alt+F22",
+                    draw="Ctrl+F2", recognize="")
+    assert rpc("cueframe_settings")["hotkeys"] == expected
+    cli("hotkeys","set","recognize","Ctrl+F2",fail=True)
+    cli("hotkeys","clear","recognize")
+    # A still-running 0.6.1 assistant rewrites the legacy file and frees Ctrl+F2.
+    legacy[-1] = dict(mods=0,vk=0)
+    legacy_path.write_text(json.dumps({"keys":legacy}))
+    expected["draw"] = ""
+    assert cli("hotkeys","list")["hotkeys"] == expected
+    before = legacy_path.read_bytes()
+    new = "Ctrl+Shift+Alt+F18"
+    assert rpc("cueframe_set_hotkey",dict(action="recognize",binding=new))["desktop"]=="updated"
+    assert legacy_path.read_bytes()==before
+    assert cli("hotkeys","list")["hotkeys"] == dict(expected, recognize=new)
+    cli("hotkeys","set","record",new,fail=True)
+    # Preserve a custom link key when an older client temporarily claims it.
+    legacy[-1] = dict(mods=7,vk=129)
+    legacy_path.write_text(json.dumps({"keys":legacy}))
+    assert rpc("cueframe_settings")["hotkeys"] == dict(expected,draw=new)
+    legacy[-1] = dict(mods=0,vk=0)
+    legacy_path.write_text(json.dumps({"keys":legacy}))
+    assert rpc("cueframe_settings")["hotkeys"] == dict(expected,recognize=new)
+    assert cli("hotkeys","clear","recognize")["desktop"] == "updated"
+    assert rpc("cueframe_settings")["hotkeys"] == expected
     cli("open", "board --history", fail=True)
     rpc("cueframe_open", dict(view="--settings"), fail=True)
     hotkey="Ctrl+Shift+Alt+F19"
@@ -69,6 +104,8 @@ try:
     for p in procs:
         assert json.loads(p.communicate(timeout=5)[0])["ok"] and p.returncode==0
     current=rpc("cueframe_settings")["hotkeys"]
+    assert not current["recognize"] and len(json.loads(legacy_path.read_bytes())["keys"])==6
+    print("Recognition: default, legacy conflicts, rebind, clear, six-key writer compatibility passed.")
     for i,k in enumerate(changed):
         assert current[k]==f"Ctrl+Shift+Alt+F{20+i}"
     assert rpc("cueframe_set_preference",dict(key="gain",value=19))["desktop"]=="updated"
@@ -78,6 +115,8 @@ try:
     mcp.stdin.write(json.dumps({"jsonrpc":"2.0","id":4,"method":"tools/list"}).encode()+b"\n")
     mcp.stdin.flush()
     tools=json.loads(mcp.stdout.readline())["result"]["tools"]
+    setter = next(t for t in tools if t["name"]=="cueframe_set_hotkey")
+    assert setter["inputSchema"]["properties"]["action"]["enum"] == actions
     opener = next(t for t in tools if t["name"]=="cueframe_open")
     assert opener["inputSchema"]["properties"]["view"]["enum"] == ["window","bubble","board","settings","history"]
     description=next(t["description"] for t in tools if t["name"]=="cueframe_set_preference")

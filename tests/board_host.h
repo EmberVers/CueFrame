@@ -108,6 +108,55 @@ void StudioProbe::boardDesktop(const fs::path& dir, json& doc) {
         };
         bubble();
         snap(s, dir / "bubble.png");
+        // No global input or system clipboard changes. Exercise the real
+        // WebView button and WM_HOTKEY handlers against synthetic text.
+        require(s.bindings[recognizeSlot] == Binding{MOD_CONTROL, VK_F2}, "recognition default changed");
+        const auto recognizeKey = [&] {
+            // Another copy of CueFrame can own the OS registration during QA.
+            const bool owned = std::exchange(s.owned[recognizeSlot], true);
+            SendMessageW(window, WM_HOTKEY, hotStart + recognizeSlot, MAKELPARAM(MOD_CONTROL, VK_F2));
+            s.owned[recognizeSlot] = owned;
+        };
+        s.testClipboardText = [] { return L"not a link"; };
+        clickButton(s, L"#bubbleRecognize");
+        spin([&] { return s.recognitionMessage.find("没有视频链接") != string::npos; },
+             "missing invalid text feedback");
+        require(!s.canvas.hwnd && IsWindowVisible(s.bubbleTip.handle()),
+                "invalid text opened a board or hid feedback");
+        s.testClipboardText = [] { return L"https://example.org/movie?token=private"; };
+        recognizeKey();
+        require(!s.recognition.joinable() && s.recognitionMessage.find("链接无效") != string::npos,
+                "credential-bearing link accepted");
+        s.testClipboardText = [] { return L"【合成演示】复制这个地址 https://example.org/movie.mp4?id=42。"; };
+        s.testLinkProbe = [](const string&, std::stop_token) -> json { throw std::runtime_error("视频链接已失效"); };
+        recognizeKey();
+        spin([&] { return !s.recognition.joinable(); }, "failed video did not settle");
+        require(!s.canvas.hwnd && s.recognitionMessage == "视频链接已失效" && IsWindowVisible(s.bubbleTip.handle()),
+                "failed recognition changed the board");
+        s.testLinkProbe = [](const string&, std::stop_token stop) {
+            while (!stop.stop_requested())
+                Sleep(5);
+            return json{{"title", "stale"}, {"heights", json::array()}};
+        };
+        recognizeKey();
+        spin(
+            [&] {
+                return script(s, L"document.querySelector('#bubbleRecognize').getAttribute('aria-busy')") == "true";
+            },
+            "recognition did not show progress");
+        require(SendMessageW(window, InstanceGate::inspect, 2, 0) & InstanceGate::linkBusy,
+                "missing active recognition");
+        clickButton(s, L"#bubbleRecognize");
+        spin([&] { return !s.recognition.joinable(); }, "recognition cancellation blocked");
+        require(!(SendMessageW(window, InstanceGate::inspect, 2, 0) & InstanceGate::linkBusy),
+                "stale recognition status");
+        require(!s.canvas.hwnd && s.recognitionMessage == "已取消识别", "cancel created a card");
+        s.testLinkProbe = [](const string& url, std::stop_token) {
+            if (url != "https://example.org/movie.mp4?id=42")
+                throw std::runtime_error("wrong share URL");
+            return json{{"title", "测试视频 · 弹跳节奏"}, {"heights", {1080, 720}}, {"merge", {1080}}};
+        };
+        bubble();
         clickButton(s, L"#bubbleBoard");
         spin([&] { return s.desk.active && s.desk.mounted && IsWindowVisible(s.canvas.hwnd); },
              "bubble failed to open independent board", 16000);
@@ -310,27 +359,32 @@ void StudioProbe::boardDesktop(const fs::path& dir, json& doc) {
         bubble();
         key(L"Escape");
         spin([&] { return !s.canvas.fullscreen; }, "board didn't exit fullscreen");
-        s.receiveBoard({{"op","top"},{"value",true}});
-        require(GetWindowLongPtrW(canvas,GWL_EXSTYLE) & WS_EX_TOPMOST, "board not pinned");
+        s.receiveBoard({{"op", "top"}, {"value", true}});
+        require(GetWindowLongPtrW(canvas, GWL_EXSTYLE) & WS_EX_TOPMOST, "board not pinned");
         clickButton(s, L"#bubbleSettings");
-        spin([&] { return s.prefs.ready && IsWindowVisible(s.prefs.hwnd); }, "settings missing alongside board", 12000);
-        require(GetWindowLongPtrW(s.prefs.hwnd,GWL_EXSTYLE) & WS_EX_TOPMOST, "pinned board obscured settings");
-        SendMessageW(s.prefs.hwnd,WM_ACTIVATE,WA_INACTIVE,0);
-        require(!(GetWindowLongPtrW(s.prefs.hwnd,GWL_EXSTYLE) & WS_EX_TOPMOST), "settings stayed pinned");
-        s.receiveBoard({{"op","top"},{"value",false}});
+        spin([&] { return s.prefs.ready && IsWindowVisible(s.prefs.hwnd); }, "settings missing alongside board",
+             12000);
+        require(GetWindowLongPtrW(s.prefs.hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST, "pinned board obscured settings");
+        SendMessageW(s.prefs.hwnd, WM_ACTIVATE, WA_INACTIVE, 0);
+        require(!(GetWindowLongPtrW(s.prefs.hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST), "settings stayed pinned");
+        s.receiveBoard({{"op", "top"}, {"value", false}});
         s.openLibrary();
-        spin([&] { return s.library.ready && IsWindowVisible(s.library.hwnd); }, "history missing alongside board", 12000);
+        spin([&] { return s.library.ready && IsWindowVisible(s.library.hwnd); }, "history missing alongside board",
+             12000);
         bubble();
         for (auto h : {window, canvas, s.prefs.hwnd, s.library.hwnd}) {
             require(IsWindowVisible(h) && (GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) &&
-                        MonitorFromWindow(h, MONITOR_DEFAULTTONULL) == nullptr, "unexpected desktop or taskbar window");
+                        MonitorFromWindow(h, MONITOR_DEFAULTTONULL) == nullptr,
+                    "unexpected desktop or taskbar window");
         }
         require(s.prefs.hwnd != canvas && s.library.hwnd != canvas && s.prefs.hwnd != s.library.hwnd &&
-                    s.prefs.hwnd != window && s.library.hwnd != window, "shared tool window");
+                    s.prefs.hwnd != window && s.library.hwnd != window,
+                "shared tool window");
         clickButton(s.canvas, L".cf-head [aria-label=关闭画板]");
         spin([&] { return !s.desk.active && !IsWindowVisible(canvas); }, "close did not hide board");
         bubble();
-        require(IsWindowVisible(s.prefs.hwnd) && IsWindowVisible(s.library.hwnd) && s.desk.dirty && !s.safeToRestart(),
+        require(IsWindowVisible(s.prefs.hwnd) && IsWindowVisible(s.library.hwnd) && s.desk.dirty &&
+                    !s.safeToRestart(),
                 "closing board disrupted other windows or lost the draft");
         clickButton(s, L"#bubbleBoard");
         until(L"document.querySelector('#refBoard').offsetWidth>0 && document.querySelectorAll('.cf-media').length===6",
@@ -348,6 +402,23 @@ void StudioProbe::boardDesktop(const fs::path& dir, json& doc) {
         doc["events"] = js(L"qaBridge.filter(e=>e[0]==='result')");
         doc["count"] = board::restore().at("doc").at("nodes").size();
         require(doc.at("count") == 6, "session not persisted");
+        s.hideBoard();
+        recognizeKey();
+        until(L"document.querySelector('.cf-link strong')?.textContent==='测试视频 · 弹跳节奏' && "
+              L"document.querySelector('.cf-link')?.innerText.includes('选择清晰度并下载')", "no ready link card");
+        require(IsWindowVisible(canvas) && s.desk.active && !s.desk.busy(),"recognized link didn't reuse board");
+        snap(s.canvas,dir / L"recognized.png");
+        s.recognitionMessage.clear();
+        clickButton(s,L"#bubbleRecognize");
+        spin([&]{return !s.recognitionMessage.empty() && !s.recognition.joinable();},"repeat recognition blocked");
+        delay(200);
+        require(js(L"document.querySelectorAll('.cf-link').length===1 && document.querySelectorAll('.cf-media').length===6"
+                   L" && !qaBridge.some(e=>e[1]==='probe'||e[1]==='download')")==true,
+                "repeat recognition duplicated or auto-downloaded a link");
+        key(L"z",true);
+        until(L"!document.querySelector('.cf-link')", "link import wasn't a single undo step");
+        bubble();
+        doc["recognition"]="button, Ctrl+F2, failure, cancellation, share text, duplicate, reuse, single undo";
         s.quitFromTray();
         until(L"!!document.querySelector('dialog[open]')", "no dirty exit guard");
         clickButton(s.canvas, L"dialog[open] .gate-dialog-actions button:nth-child(2)");
