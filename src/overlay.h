@@ -73,7 +73,9 @@ class Overlay {
     Toolbar toolbar;
     Surface preview;
     SelectionShade shade;
-    Scene scene;
+    std::shared_ptr<Scene> sceneOwner = std::make_shared<Scene>();
+    Scene& scene = *sceneOwner;
+    Tick recordingDeadline = 0;
     std::unique_ptr<Recorder> recorder;
     vector<Candidate> windows;
     bool includeToolbar = false;

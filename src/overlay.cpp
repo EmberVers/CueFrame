@@ -1072,13 +1072,15 @@ void Overlay::action(Cmd c, int sample) {
         ShowWindow(rootWnd, SW_HIDE);
         SetWindowLongPtrW(rootWnd, GWL_EXSTYLE, GetWindowLongPtrW(rootWnd, GWL_EXSTYLE) | WS_EX_LAYERED);
         view = View::recording;
-        recorder = std::make_unique<Recorder>();
         layout();
         updateInput();
         paintBoard();
         place(rootWnd, choice);
         DwmFlush();
-        recorder->start(scene, config, output);
+        auto next = std::make_unique<Recorder>();
+        next->start(sceneOwner, config, output);
+        recorder = std::move(next);
+        recordingDeadline = now() + 8 * second;
         hotkeys(true);
         return;
     }
@@ -1146,6 +1148,14 @@ void Overlay::track() {
             return;
         }
         finish({r.file, r.error, r.describe()});
+        return;
+    }
+    // This timer runs on the UI thread, independently of media and driver
+    // calls. No recording in progress is timed out once its first frame lands.
+    if (recorder && recordingDeadline && (view == View::saving || !recorder->meter.ready) &&
+        now() >= recordingDeadline && recorder->retire()) {
+        const bool savedFrames = recorder->meter.ready;
+        finish({{}, savedFrames ? "保存超时，若成功可在本地素材中查看" : "录制未启动，请重试"});
         return;
     }
     if (view == View::saving)
@@ -1225,6 +1235,7 @@ void Overlay::requestClose() {
             dismissProperty();
             view = View::saving;
             hotkeys(false);
+            recordingDeadline = now() + (recorder->meter.ready ? 8 * second : second / 2);
             recorder->stop();
             paintBar();
             ShowWindow(rootWnd, SW_HIDE);

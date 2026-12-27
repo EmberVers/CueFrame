@@ -25,7 +25,7 @@ class AudioDevice final : public Sound {
     std::unique_ptr<Impl> impl;
 
   public:
-    AudioDevice(const string& id, bool system);
+    AudioDevice(const string& id, bool system, std::stop_token cancelled = {});
     void read(Tick at, std::span<float> out) override;
     void suspend(bool paused) override;
     ~AudioDevice();

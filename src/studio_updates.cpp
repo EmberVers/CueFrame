@@ -80,7 +80,7 @@ void Studio::pollUpdates() {
 }
 bool Studio::safeToRestart() const {
     return webReady && canSwitch() && !recognition.joinable() && !protectTool() && !desk.busy() && !desk.dirty &&
-           !observer && !result && (ticket.empty() || draftDone);
+             !observer && !result && !Recorder::finishingInBackground() && (ticket.empty() || draftDone);
 }
 void Studio::updateError(const string& reason) {
     update.phase = "failed";

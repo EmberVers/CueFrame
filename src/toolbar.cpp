@@ -157,7 +157,8 @@ bool Toolbar::paint(const ToolbarModel& model, const CaptureType& type) {
         activeB(gate::highlight), pressB(gate::buttonPressed), mainHover(gate::signalHover);
     gd::Pen separator(gate::edge, float(gate::lineWidth));
     if (model.saving()) {
-        type.draw(g, L"正在保存并检查录制…", 0, 0, strip.w, strip.h, gate::body * scale, gate::strong);
+        type.draw(g, model.meter.ready ? L"正在保存录制…" : L"正在取消录制…", 0, 0, strip.w, strip.h,
+                  gate::body * scale, gate::strong);
         return false;
     }
     for (int at : dividers)

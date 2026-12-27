@@ -54,7 +54,8 @@ struct Harness {
                 return std::make_unique<QuietSine>();
             return std::make_unique<Silence>();
         };
-        Scene scene;
+        auto source = std::make_shared<Scene>();
+        auto& scene = *source;
         scene.area = rect(0, 0, 320, 180);
         scene.still = std::make_shared<Surface>(320, 180);
         std::fill_n(scene.still->pixels, 320 * 180, 0xff192854);
@@ -67,7 +68,7 @@ struct Harness {
             cfg.system = kind == "mixed" || kind == "system";
             Recorder take;
             auto file = dir / (wide(token()) + L".mp4");
-            take.start(scene, cfg, file, open);
+            take.start(source, cfg, file, open);
             const auto target = kind == "quiet" ? second * 9 / 2 : second / 2;
             auto timeout = now() + second * 10;
             while (!take.meter.finished && take.meter.elapsed < target && now() < timeout)
@@ -79,6 +80,7 @@ struct Harness {
             if (kind == "missing") {
                 require(r.error == "fixture device unavailable" && r.file.empty() && !fs::exists(file),
                         "real device errors must still reach the user");
+                require(!fs::exists(file.replace_extension(L".part.mp4")), "failed start leaked a temporary movie");
                 continue;
             }
             require(r.error.empty() && r.file == file && r.duration >= target && !r.heard,
@@ -544,6 +546,78 @@ struct Harness {
                 DispatchMessageW(&pending);
             require(!owner.observer && visibleBubble(), "tray failed to end observer");
             doc["dualFullscreen"] = "independent hit targets, automatic avoidance and key conflict";
+            // Exercise a stalled startup and a stalled audio packet on the isolated
+            // desktop. The synthetic source has no access to a real audio endpoint.
+            static std::atomic<bool> stalled, released;
+            struct Stall final : Sound {
+                static void wait() {
+                    stalled = true;
+                    const auto end = now() + 8 * second;
+                    while (!released && now() < end)
+                        Sleep(3);
+                }
+                void read(Tick, std::span<float> pcm) override {
+                    wait();
+                    std::fill(pcm.begin(), pcm.end(), 0.f);
+                }
+            };
+            // The user's record key is registered across Win32 desktops.
+            const auto oldKey = getBindings()[1];
+            updateBinding(host, owner.bindings, 1, {MOD_CONTROL | MOD_ALT | MOD_SHIFT, VK_F23});
+            owner.refreshKeys();
+            for (bool startup : {true, false}) {
+                stalled = released = false;
+                require(owner.owned[1], "record shortcut unavailable before stall");
+                owner.start(true);
+                require(owner.overlay && !owner.owned[1], "failed to enter capture");
+                auto& picker = *owner.overlay;
+                select(picker, {110, 140}, {430, 320});
+                picker.scene.window = nullptr;
+                picker.scene.still = std::make_shared<Surface>(320, 180);
+                std::fill_n(picker.scene.still->pixels, 320 * 180, 0xff192854);
+                auto file = clipName(true);
+                Settings input = c;
+                input.mic = true;
+                input.device = startup ? "blocked" : "late";
+                picker.view = Overlay::View::recording;
+                picker.recorder = std::make_unique<Recorder>();
+                picker.recorder->start(picker.sceneOwner, input, file,
+                    [](const string& id, bool) -> std::unique_ptr<Sound> {
+                        if (id == "blocked")
+                            Stall::wait();
+                        return std::make_unique<Stall>();
+                    });
+                until = now() + 5 * second;
+                while (!stalled && now() < until)
+                    Sleep(3);
+                require(stalled && picker.recorder->meter.ready != startup, "wrong stage for simulated stall");
+                picker.requestClose();
+                picker.recordingDeadline = now() - 1;
+                picker.track();
+                while (PeekMessageW(&pending, host, WM_APP, 0xbfff, PM_REMOVE))
+                    DispatchMessageW(&pending);
+                require(!owner.overlay && visibleBubble() && owner.owned[1] && !owner.safeToRestart() &&
+                            SendMessageW(host, InstanceGate::retire, 0, 0) == 2,
+                        "late worker blocked shortcut or allowed restart");
+                owner.start(true);
+                require(owner.overlay && owner.overlay->selecting(), "could not start again after timeout");
+                released = true;
+                until = now() + 5 * second;
+                while (Recorder::finishingInBackground() && now() < until)
+                    Sleep(3);
+                auto saved = clips() / file.filename();
+                require(!Recorder::finishingInBackground() && !owner.result && owner.overlay->selecting() &&
+                            !fs::exists(file) && !fs::exists(fs::path(file).replace_extension(L".part.mp4")) &&
+                            (startup ? !fs::exists(saved) : isClip(saved) && fs::file_size(saved) > 0),
+                        "late completion lost media or overwrote a new session");
+                owner.overlay->requestClose();
+                while (PeekMessageW(&pending, host, WM_APP, 0xbfff, PM_REMOVE))
+                    DispatchMessageW(&pending);
+                require(owner.safeToRestart() && visibleBubble(), "retired worker did not drain");
+            }
+            updateBinding(host, owner.bindings, 1, oldKey);
+            owner.refreshKeys();
+            doc["saveRecovery"] = "startup and active stall, record key restored, late history, new picker untouched";
             owner.seedPicker = {};
         }
         // A bubble shortcut starts the picker without raising the main window.

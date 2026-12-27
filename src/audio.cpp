@@ -96,7 +96,9 @@ struct AudioDevice::Impl {
     std::deque<Chunk> queue;
     string error;
     std::jthread worker;
-    void run(const string& id, bool system, std::promise<void>& started, std::stop_token stop) {
+    void run(const string& id, bool system, std::promise<void>& started, std::stop_token stop,
+             std::stop_token cancelled) {
+        auto stopping = [&] { return stop.stop_requested() || cancelled.stop_requested(); };
         auto e = enumerator();
         ComPtr<IMMDevice> device;
         if (system || id.empty())
@@ -122,6 +124,8 @@ struct AudioDevice::Impl {
               system ? "系统声音不可用，请关闭后重试" : "麦克风不可用，请检查 Windows 麦克风隐私权限和设备占用");
         ComPtr<IAudioCaptureClient> capture;
         check(client->GetService(IID_PPV_ARGS(&capture)), "无法连接音频流");
+        if (stopping())
+            throw std::runtime_error("已取消录制");
         check(client->Start(), "音频输入启动失败");
         started.set_value();
         DWORD task = 0;
@@ -134,13 +138,13 @@ struct AudioDevice::Impl {
             }
         } back{priority};
         Tick last = 0;
-        while (!stop.stop_requested()) {
+        while (!stopping()) {
             if (paused.load()) {
                 check(client->Stop(), "暂停音频设备失败");
                 check(client->Reset(), "重置音频设备失败");
-                while (paused.load() && !stop.stop_requested())
+                while (paused.load() && !stopping())
                     Sleep(4);
-                if (stop.stop_requested())
+                if (stopping())
                     break;
                 last = 0;
                 check(client->Start(), "无法恢复音频输入");
@@ -201,14 +205,14 @@ struct AudioDevice::Impl {
         client->Stop();
     }
 };
-AudioDevice::AudioDevice(const string& id, bool system) : impl(std::make_unique<Impl>()) {
+AudioDevice::AudioDevice(const string& id, bool system, std::stop_token cancelled) : impl(std::make_unique<Impl>()) {
     std::promise<void> ready;
     auto initialized = ready.get_future();
-    impl->worker = std::jthread([this, id, system, started = std::move(ready)](std::stop_token st) mutable {
+    impl->worker = std::jthread([this, id, system, cancelled, started = std::move(ready)](std::stop_token st) mutable {
         HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         try {
             check(hr, "音频线程初始化失败");
-            impl->run(id, system, started, st);
+            impl->run(id, system, started, st, cancelled);
         } catch (const std::exception& ex) {
             std::lock_guard hold(impl->lock);
             impl->error = ex.what();

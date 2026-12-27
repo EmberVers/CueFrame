@@ -940,6 +940,8 @@ LRESULT Studio::handle(UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case InstanceGate::retire:
+        if (Recorder::finishingInBackground())
+            return 2;
         if (wp && (!updateProcess || GetProcessId(updateProcess) != wp || !safeToRestart()))
             return 0;
         if (closing)

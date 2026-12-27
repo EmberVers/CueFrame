@@ -49,19 +49,32 @@ class Timeline {
   public:
     Timeline(Settings s, const fs::path& file, int w, int h, Sound* a, Sound* b, Report& r, Monitor& m,
              bool hardware = true);
+    void attachAudio(Sound* input, Sound* playback) { mic = input; system = playback; }
     void write(Tick at, const Surface& base, const Ink& ink, int skipped = 0, const ToolbarFrame* toolbar = nullptr);
     void suspend(bool paused);
-    void finish();
+    void finish(std::stop_source stopAudio = std::stop_source(std::nostopstate));
 };
 class Recorder {
+    // The encoder can remain in a driver call after the overlay has closed.
+    // Its worker owns only this take, never the UI or the next recording.
+    struct Take {
+        Monitor meter;
+        Report report;
+        std::stop_source audioStop;
+        std::atomic<bool> claimed = false;
+    };
+    std::shared_ptr<Take> take = std::make_shared<Take>();
+    static inline std::atomic<unsigned> pending = 0;
     std::jthread worker;
 
   public:
-    Monitor meter;
-    Report report;
+    Monitor& meter = take->meter;
+    Report& report = take->report;
     using OpenAudio = std::unique_ptr<Sound> (*)(const string& device, bool system);
-    void start(Scene& state, Settings s, fs::path output, OpenAudio openAudio = nullptr);
+    void start(std::shared_ptr<Scene> scene, Settings s, fs::path output, OpenAudio openAudio = nullptr);
     void stop();
+    bool retire();
+    static bool finishingInBackground() { return pending.load() != 0; }
     void join();
     ~Recorder();
 };

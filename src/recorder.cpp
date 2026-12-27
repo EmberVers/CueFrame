@@ -1,4 +1,5 @@
 #include "recorder.h"
+#include "storage.h"
 #include <roapi.h>
 #include "window_capture.h"
 #include "region_capture.h"
@@ -72,7 +73,7 @@ void Timeline::suspend(bool paused) {
         meter.level = 0;
     }
 }
-void Timeline::finish() {
+void Timeline::finish(std::stop_source stopAudio) {
     if (!queue.empty()) {
         Tick remaining = queue.back().wall + second / 9 - now();
         if (remaining > 0 && remaining < second)
@@ -83,20 +84,23 @@ void Timeline::finish() {
             report.error = e.what();
         }
     }
+    // Allow the final WASAPI packet to arrive, then close the microphone
+    // before potentially slow encoder finalization.
+    stopAudio.request_stop();
     movie.close();
 }
-void Recorder::start(Scene& state, Settings s, fs::path output, OpenAudio openAudio) {
+void Recorder::start(std::shared_ptr<Scene> scene, Settings s, fs::path output, OpenAudio openAudio) {
     if (worker.joinable())
         throw std::runtime_error("已有录制任务");
-    if (!openAudio)
-        openAudio = [](const string& id, bool system) -> std::unique_ptr<Sound> {
-            return std::make_unique<AudioDevice>(id, system);
-        };
-    worker = std::jthread([this, &state, s, output, openAudio](std::stop_token stop) {
+    worker = std::jthread([job = take, scene, s, output, openAudio](std::stop_token stop) {
+        auto& state = *scene;
+        auto& report = job->report;
+        auto& meter = job->meter;
         auto hr = RoInitialize(RO_INIT_MULTITHREADED);
         timeBeginPeriod(1);
         auto part = output;
         part.replace_extension(L".part.mp4");
+        bool opened = false;
         try {
             check(hr, "无法启动录制线程");
             if (fs::space(output.parent_path()).available < 128 * 1024 * 1024)
@@ -112,11 +116,23 @@ void Recorder::start(Scene& state, Settings s, fs::path output, OpenAudio openAu
             std::unique_ptr<RegionCapture> region;
             std::shared_ptr<Surface> savedStill;
             std::unique_ptr<Sound> mic, loop;
+            // Hardware MFT activation can block inside D3D device creation before
+            // even the first frame. Use the Windows software H.264 path for live
+            // takes. Do not acquire any audio endpoint until the writer is ready.
+            Timeline timeline(s, part, width(area), height(area), nullptr, nullptr, report, meter, false);
+            opened = true;
+            auto input = [&](const string& id, bool system) -> std::unique_ptr<Sound> {
+                if (stop.stop_requested())
+                    return {};
+                if (openAudio)
+                    return openAudio(id, system);
+                return std::make_unique<AudioDevice>(id, system, job->audioStop.get_token());
+            };
             if (s.mic)
-                mic = openAudio(s.device, false);
+                mic = input(s.device, false);
             if (s.system)
-                loop = openAudio("", true);
-            Timeline timeline(s, part, width(area), height(area), mic.get(), loop.get(), report, meter);
+                loop = input("", true);
+            timeline.attachAudio(mic.get(), loop.get());
             std::array<std::shared_ptr<Surface>, 3> pool;
             for (auto& p : pool)
                 p = std::make_shared<Surface>();
@@ -265,6 +281,8 @@ void Recorder::start(Scene& state, Settings s, fs::path output, OpenAudio openAu
                     int dropped = int(scheduled - localFrame);
                     if (dropped > s.fps * 4)
                         throw std::runtime_error("采集中断超过四秒，已停止以免音画错位");
+                    if (stop.stop_requested())
+                        break;
                     timeline.write(epoch + scheduled * second / s.fps, *base, ink, dropped, toolbar.get());
                     meter.ready = true;
                     localFrame = scheduled + 1;
@@ -278,28 +296,56 @@ void Recorder::start(Scene& state, Settings s, fs::path output, OpenAudio openAu
             } catch (const std::exception& e) {
                 report.error = e.what();
             }
-            timeline.finish();
+            timeline.finish(job->audioStop);
             if (report.frames) {
                 fs::rename(part, output);
                 report.file = output;
-            } else {
-                std::error_code ec;
-                fs::remove(part, ec);
-                if (report.error.empty())
-                    report.error = "录制未开始";
-            }
+            } else if (report.error.empty())
+                report.error = "录制未开始";
         } catch (const std::exception& e) {
             if (report.error.empty())
                 report.error = e.what();
         }
+        if (opened && !report.frames) {
+            std::error_code ec;
+            fs::remove(part, ec);
+        }
         timeEndPeriod(1);
         if (SUCCEEDED(hr))
             RoUninitialize();
+        // Exactly one side takes ownership of the result. A late completion
+        // must not reach a new overlay, a panel ticket or the clipboard.
+        const bool retired = job->claimed.exchange(true);
+        if (retired && !report.file.empty()) {
+            try {
+                if (isDraft(report.file))
+                    report.file = keep(report.file, false);
+            } catch (...) {
+                // Leave the file in Drafts if the library is unavailable.
+            }
+        }
+        if (retired)
+            --pending;
         meter.finished = true;
     });
 }
 void Recorder::stop() {
     worker.request_stop();
+    if (!meter.ready)
+        take->audioStop.request_stop();
+}
+bool Recorder::retire() {
+    stop();
+    take->audioStop.request_stop();
+    if (!worker.joinable())
+        return false;
+    ++pending;
+    if (take->claimed.exchange(true)) {
+        --pending;
+        return false;
+    }
+    worker.detach();
+    return true;
 }
 void Recorder::join() {
     if (worker.joinable())

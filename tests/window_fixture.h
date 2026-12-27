@@ -46,12 +46,13 @@ inline void nativeWindowTest(const fs::path& dir, json& info) {
     config.mic = config.system = false;
     config.maxEdge = 0;
     config.fps = 30;
-    Scene scene;
+    auto source = std::make_shared<Scene>();
+    auto& scene = *source;
     scene.window = window;
     require(windowBox(window, scene.area), "fixture has no bounds");
     auto movie = dir / (wide(token()) + L".mp4");
     Recorder capture;
-    capture.start(scene, config, movie);
+    capture.start(source, config, movie);
     auto pump = [&](int ms) {
         auto end = now() + ms * 10000LL;
         do {

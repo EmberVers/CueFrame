@@ -236,8 +236,14 @@ void StudioProbe::boardDesktop(const fs::path& dir, json& doc) {
         key(L" ");
         key(L"Escape");
         key(L"a");
-        delay(50);
-        clickButton(s.canvas, L".cf-world .cf-media:last-child");
+        // Selection and fit are painted on the next animation frame. Offscreen
+        // WebViews can take longer than a fixed delay to update hit targets.
+        until(L"!document.querySelector('.cf-media.picked')", "could not clear imported selection");
+        clickButton(s.canvas, L".cf-world .cf-media:has(video)");
+        until(L"document.querySelectorAll('.cf-media.picked').length===1 && "
+              "!!document.querySelector('.cf-media.picked.primary video') && "
+              "document.querySelector('.cf-frame-box input').getClientRects().length>0",
+              "video not selected for frame input");
         key(L"Home");
         auto seek = [&](int frame) {
             js((L"(()=>{const f=document.querySelector('.cf-frame-box input');f.focus();f.value='" +
@@ -246,8 +252,13 @@ void StudioProbe::boardDesktop(const fs::path& dir, json& doc) {
                    .c_str());
         };
         seek(24);
+        until(L"document.querySelector('.cf-time-rail').getAttribute('aria-valuenow')==='24' && "
+              "Math.abs(document.querySelector('.cf-media video').currentTime-23/24)<.01",
+              "start frame not reached");
         key(L"[");
         seek(65);
+        until(L"document.querySelector('.cf-time-rail').getAttribute('aria-valuenow')==='65'",
+              "end frame not reached");
         key(L"]");
         until(L"document.querySelector('.cf-range-caption').textContent.includes('42') && "
               "Math.abs(document.querySelector('.cf-media video').currentTime-64/24)<.01",
